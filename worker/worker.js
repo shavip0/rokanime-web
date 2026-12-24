@@ -1571,8 +1571,17 @@ async function handleWatch(url, request, ctx) {
   }
   const { info } = resolved;
   try {
-    if (info.host === "mega") return await proxyMega(info, request);
-    return await proxyDirect(info, request);
+    const resp = info.host === "mega" ? await proxyMega(info, request) : await proxyDirect(info, request);
+    if (url.searchParams.get("download") === "1" && (resp.status === 200 || resp.status === 206)) {
+      const rawTitle = (url.searchParams.get("title") || "Rokanime").replace(/[\\/:*?"<>|]+/g, " ").trim() || "Rokanime";
+      const rawEp = (url.searchParams.get("episode") || "1").replace(/[\\/:*?"<>|]+/g, "").trim() || "1";
+      const asciiEp = rawEp.replace(/[^A-Za-z0-9._-]/g, "") || "1";
+      const utf8Name = encodeURIComponent(`${rawTitle} - E${rawEp}.mp4`);
+      const headers = new Headers(resp.headers);
+      headers.set("Content-Disposition", `attachment; filename="Rokanime-E${asciiEp}.mp4"; filename*=UTF-8''${utf8Name}`);
+      return new Response(resp.body, { status: resp.status, headers });
+    }
+    return resp;
   } catch (exc) {
     return jsonResponse({ error: `${info.host} proxy failed: ${errorText(exc)}` }, 502);
   }

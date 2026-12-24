@@ -447,8 +447,10 @@ function renderContinueWatching() {
 
 /* ----------------------------------------------------------- inline player */
 
-function watchUrl(animeId, episode, title) {
-  return workerUrl("/api/watch", { animeId, episode, quality: state.quality || "fhd", title: title || "" });
+function watchUrl(animeId, episode, title, download = false) {
+  const params = { animeId, episode, quality: state.quality || "fhd", title: title || "" };
+  if (download) params.download = "1";
+  return workerUrl("/api/watch", params);
 }
 
 function findEpisodeCard(episode) {
@@ -659,11 +661,28 @@ function episodeCard(episode) {
     <div class="watch-progress"><i></i></div>
     <div class="watch-row">
       <button class="watch-btn">مشاهدة</button>
+      <button class="ep-download" title="تنزيل الحلقة">تنزيل</button>
       <button class="watched-toggle" title="تحديد كمشاهد">☐ شوهدت</button>
     </div>`;
   card.querySelector(".watch-btn").addEventListener("click", (event) => {
     event.stopPropagation();
     openPlayer(state.current, episode.episode);
+  });
+  card.querySelector(".ep-download").addEventListener("click", (event) => {
+    event.stopPropagation();
+    try {
+      const href = watchUrl(state.current.anime_id, episode.episode, state.current.title, true);
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = `${(state.current.title || "Rokanime").trim()} - E${episode.episode}.mp4`;
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      toast(`بدأ تنزيل الحلقة ${episode.episode}`);
+    } catch (error) {
+      toast(error.message);
+    }
   });
   card.querySelector(".watched-toggle").addEventListener("click", (event) => {
     event.stopPropagation();
