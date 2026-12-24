@@ -1592,7 +1592,7 @@ export default {
     }
 
     try {
-      if (path === "/healthz" || path === "/") return await handleHealthz();
+      if (path === "/healthz") return await handleHealthz();
       if (path === "/api/home") return await handleHome();
       if (path === "/api/search") return await handleSearch(url);
       if (path === "/api/anime") return await handleAnime(url);
@@ -1605,6 +1605,8 @@ export default {
       }
       if (path === "/api/resolve") return await handleResolve(url);
       if (path === "/api/watch") return await handleWatch(url, request, ctx);
+      if (env && env.ASSETS) return await env.ASSETS.fetch(request);
+      if (path === "/") return await handleHealthz();
       return jsonResponse({ error: "not found", path }, 404);
     } catch (exc) {
       return jsonResponse({ error: errorText(exc) }, 500);

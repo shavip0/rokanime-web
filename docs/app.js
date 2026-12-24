@@ -89,7 +89,10 @@ function loadWorkerUrl() {
   } catch (error) {
     stored = "";
   }
-  state.workerUrl = fromQuery || stored || "";
+  const sameOrigin = typeof location !== "undefined" && /^https?:$/i.test(location.protocol)
+    ? normaliseWorkerUrl(location.origin)
+    : "";
+  state.workerUrl = fromQuery || stored || sameOrigin || "";
   const input = $("worker-url");
   if (input) input.value = state.workerUrl;
 }
