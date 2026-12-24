@@ -2,7 +2,7 @@
  * App shell is cached; API and video streams always go to the network (the Worker). */
 "use strict";
 
-const CACHE_NAME = "rokanime-shell-v3";
+const CACHE_NAME = "rokanime-shell-v4";
 const SHELL_ASSETS = [
   "./",
   "./style.css",
