@@ -351,6 +351,8 @@ button.ghost.on { border-color: #ffd166; color: #ffd166; }
   border-radius: 12px;
   border: 1px solid var(--line);
   background: var(--bg-card);
+  min-width: 0;
+  overflow: hidden;
 }
 .ep-card .num { font-weight: 700; font-size: .9rem; }
 .ep-card .hosts { display: flex; gap: 4px; font-size: .62rem; color: var(--muted); }
@@ -787,26 +789,33 @@ button.small.danger {
 }
 .ep-card .watch-progress i { display: block; height: 100%; background: #ffd166; }
 .ep-card .watch-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
 .ep-card .watch-row button {
-  flex: 1 1 0;
-  padding: 7px 8px;
+  padding: 7px 6px;
   font-size: .74rem;
   background: var(--accent);
   color: #04121f;
   font-weight: 700;
+  min-width: 0;
+  white-space: nowrap;
 }
-.ep-card .watch-row button.watched {
-  background: rgba(53, 208, 127, .18);
-  color: var(--ok);
-}
-.ep-card button.watched-toggle {
-  flex: 0 0 auto;
-  padding: 7px 9px;
+.ep-card .watch-row button.ep-download {
   background: var(--accent-soft);
   color: #cfe4ff;
+  border: 1px solid var(--line);
+}
+.ep-card .watch-row button.watched-toggle {
+  grid-column: 1 / -1;
+  padding: 6px 8px;
+  background: var(--accent-soft);
+  color: #cfe4ff;
+}
+.ep-card .watch-row button.watched-toggle.watched {
+  background: rgba(53, 208, 127, .18);
+  color: var(--ok);
 }
 
 /* Fullscreen inline player. */
