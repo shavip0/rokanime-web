@@ -901,9 +901,9 @@ function wire() {
       $("search-grid").innerHTML = "";
     })
   );
-  $("settings-toggle").addEventListener("click", () => openSettings(!state.settingsOpen));
-  $("settings-close").addEventListener("click", () => openSettings(false));
-  $("worker-save").addEventListener("click", async () => {
+  $("settings-toggle")?.addEventListener("click", () => openSettings(!state.settingsOpen));
+  $("settings-close")?.addEventListener("click", () => openSettings(false));
+  $("worker-save")?.addEventListener("click", async () => {
     const value = $("worker-url").value;
     setWorkerUrl(value);
     const ok = await testWorker(state.workerUrl);
@@ -912,12 +912,12 @@ function wire() {
       loadHome();
     }
   });
-  $("worker-reset").addEventListener("click", () => {
+  $("worker-reset")?.addEventListener("click", () => {
     setWorkerUrl("");
     $("worker-status").textContent = "";
     toast("أُعيد العنوان الافتراضي");
   });
-  $("worker-test").addEventListener("click", () => testWorker($("worker-url").value));
+  $("worker-test")?.addEventListener("click", () => testWorker($("worker-url").value));
   $("modal-close").addEventListener("click", () => {
     closeTrailer();
     $("modal").classList.add("hidden");
