@@ -1,0 +1,7 @@
+name = "rokanime-worker"
+main = "worker.js"
+compatibility_date = "2024-12-01"
+workers_dev = true
+
+# Stateless worker: no KV/D1/bindings. All data comes from public HTTP APIs.
+# Deploy with:  wrangler deploy        (from this worker/ folder)

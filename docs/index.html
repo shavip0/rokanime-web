@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Rokanime | مكتبة الأنمي</title>
+  <meta name="theme-color" content="#0d1117">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Rokanime">
+  <meta name="application-name" content="Rokanime">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/svg+xml" href="./rokanime-icon.svg">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img class="logo" src="./rokanime-icon.svg" alt="Rokanime">
+      <div>
+        <h1 dir="ltr">Rokanime</h1>
+        <p class="sub">مكتبة الأنمي</p>
+      </div>
+    </div>
+    <form id="search-form" class="search" autocomplete="off">
+      <div class="search-bar">
+        <input id="search-input" type="search" placeholder="ابحث عن أنمي…" aria-label="بحث">
+        <button type="submit" aria-label="ابحث">بحث</button>
+      </div>
+      <div class="search-filters">
+        <select id="filter-genre" aria-label="التصنيف">
+          <option value="">كل التصنيفات</option>
+        </select>
+        <select id="filter-year" aria-label="سنة الإنتاج">
+          <option value="">كل السنوات</option>
+        </select>
+      </div>
+    </form>
+    <button id="settings-toggle" class="queue-btn" aria-controls="settings-panel">الإعدادات</button>
+  </header>
+
+  <main>
+    <section id="search-section" class="section hidden">
+      <div class="section-head">
+        <h2>نتائج البحث</h2>
+        <button class="link-btn" data-close="search-section">مسح</button>
+      </div>
+      <div id="search-grid" class="grid"></div>
+    </section>
+
+    <section id="continue-section" class="section">
+      <div class="section-head">
+        <h2>متابعة المشاهدة</h2>
+        <span id="continue-count" class="muted"></span>
+      </div>
+      <div id="continue-grid" class="continue-grid"></div>
+      <p id="continue-empty" class="empty">ستظهر هنا الحلقات التي بدأت مشاهدتها لتكملها من حيث توقفت.</p>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>المفضلة</h2>
+        <span id="favorites-count" class="muted"></span>
+      </div>
+      <div id="favorites-grid" class="grid"></div>
+      <p id="favorites-empty" class="empty">لا توجد عناصر في المفضلة بعد. اضغط ☆ على أي أنمي لإضافته.</p>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>الحلقات الجديدة</h2>
+        <span class="muted">الأحدث من الموقع</span>
+      </div>
+      <div id="episodes-list" class="episodes"></div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>الأنميات الجديدة</h2>
+        <span class="muted">أضيفت حديثًا</span>
+      </div>
+      <div id="anime-grid" class="grid"></div>
+    </section>
+  </main>
+
+  <aside id="settings-panel" class="queue-panel" aria-hidden="true">
+    <div class="queue-head">
+      <h2>الإعدادات</h2>
+      <button id="settings-close" class="link-btn">إغلاق</button>
+    </div>
+    <p class="muted settings-hint">
+      عنوان عامل التشغيل (Cloudflare Worker) الذي يوفّر البحث والبث. يمكن تمريره أيضًا عبر رابط الصفحة:
+      <code dir="ltr">?worker=https://your-worker.workers.dev</code>
+    </p>
+    <label for="worker-url" class="concurrency-label">عنوان Worker:</label>
+    <input id="worker-url" type="url" dir="ltr" placeholder="https://rokanime-worker.<your>.workers.dev" autocomplete="off" spellcheck="false">
+    <div class="queue-tools">
+      <button id="worker-save" class="primary small">حفظ</button>
+      <button id="worker-reset" class="ghost small">افتراضي</button>
+      <button id="worker-test" class="ghost small">اختبار الاتصال</button>
+    </div>
+    <p id="worker-status" class="muted settings-status"></p>
+  </aside>
+
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="modal-title">…</h2>
+          <p id="modal-meta" class="muted"></p>
+        </div>
+        <button id="modal-close" class="link-btn">إغلاق</button>
+      </div>
+      <div class="modal-actions">
+        <button id="modal-fav" class="ghost">☆ المفضلة</button>
+        <button id="modal-trailer" class="ghost">▶ تريلر</button>
+        <button id="modal-related" class="ghost">الأجزاء المرتبطة</button>
+      </div>
+
+      <div class="quality-row">
+        <span class="quality-label">الجودة</span>
+        <div id="quality-select" class="quality-select" role="group" aria-label="اختر الجودة">
+          <button type="button" data-quality="fhd" class="active">FHD</button>
+          <button type="button" data-quality="hd">HD</button>
+          <button type="button" data-quality="sd">SD</button>
+        </div>
+        <span id="quality-note" class="muted quality-note"></span>
+      </div>
+
+      <div id="trailer-panel" class="trailer-panel hidden">
+        <div class="related-head">
+          <h3>التريلر</h3>
+          <button id="trailer-close" class="link-btn">إغلاق</button>
+        </div>
+        <div class="trailer-frame hidden" id="trailer-frame">
+          <iframe id="trailer-iframe" title="تريلر الأنمي" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+        </div>
+        <p id="trailer-empty" class="empty hidden">لا يتوفر تريلر لهذا الأنمي.</p>
+        <a id="trailer-link" class="trailer-link hidden" target="_blank" rel="noopener">فتح في يوتيوب</a>
+      </div>
+
+      <div id="related-panel" class="related-panel hidden">
+        <div class="related-head">
+          <h3>الأجزاء المرتبطة (الجزء الأول / المواسم)</h3>
+          <button id="related-close" class="link-btn">إغلاق</button>
+        </div>
+        <div id="related-grid" class="grid related-grid"></div>
+      </div>
+
+      <div id="episode-grid" class="episode-grid"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <div id="player" class="player hidden" role="dialog" aria-modal="true" aria-labelledby="player-title">
+    <div class="player-shell">
+      <div class="player-head">
+        <div class="player-info">
+          <h2 id="player-title">…</h2>
+          <p id="player-meta" class="muted"></p>
+        </div>
+        <div class="player-actions">
+          <button id="player-fullscreen" class="ghost small" title="ملء الشاشة" aria-label="ملء الشاشة">⛶</button>
+          <button id="player-close" class="link-btn">إغلاق</button>
+        </div>
+      </div>
+      <div class="player-stage">
+        <video id="player-video" playsinline webkit-playsinline controls preload="metadata"></video>
+      </div>
+      <p id="player-status" class="muted player-status"></p>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>

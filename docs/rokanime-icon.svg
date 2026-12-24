@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="12" y1="8" x2="116" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3ea6ff"/>
+      <stop offset="55%" stop-color="#5b7cff"/>
+      <stop offset="100%" stop-color="#7b5cff"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="20" y1="16" x2="108" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#bg)"/>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#shine)"/>
+  <!-- Stylized R + Play-arrow anime emblem -->
+  <path d="M36 94V34h31c13.8 0 23 8.2 23 20.5 0 9.4-5.4 16.5-14.2 19.2L92 94H74.5L60.2 75.5H51V94H36zm15-31h14.5c5.8 0 9.5-3.2 9.5-8.2s-3.7-8.1-9.5-8.1H51V63z" fill="#ffffff"/>
+  <!-- 4-point anime star accent -->
+  <path d="M100 24l2.8 7.2L110 34l-7.2 2.8L100 44l-2.8-7.2L90 34l7.2-2.8L100 24z" fill="#ffffff" fill-opacity="0.92"/>
+</svg>

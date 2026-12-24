@@ -1,0 +1,1644 @@
+// Rokanime Cloudflare Worker: CORS-enabled API + video proxy for the GitHub Pages PWA.
+// Zero dependencies. Stateless. Compatibility date 2024-12-01.
+//
+// Routes:
+//   GET /healthz
+//   GET /api/home
+//   GET /api/search?q=&genre=&year=
+//   GET /api/anime?id=...&source=...&title=...
+//   GET /api/trailer?id=...&title=...
+//   GET /api/related?id=...&title=...&relation_id=...
+//   GET /api/resolve?animeId=...&episode=...&quality=...&title=...   (JSON, no proxy)
+//   GET /api/watch?animeId=...&episode=...&quality=...&title=...     (video, Range + Mega AES-CTR)
+
+const ANIMEIFY_BASE = "https://animeify.net/animeify/apis_v4/";
+const ANIMEIFY_THUMBS = "https://animeify.net/animeify/files/thumbnails/";
+const ANIMEIFY_TOKEN = "8cnY80AZSbUCmR26Vku1VUUY4";
+const UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+  "(KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36";
+const GOOGLE_DRIVE_KEY = "AIzaSyBzyqZekacyx5t_MGh_A-8-iz2tEeIzqwE";
+const TIMEOUT_MS = 25000;
+
+const FIRESTORE_BASE =
+  "https://firestore.googleapis.com/v1/projects/animewitcher-1c66d/databases/(default)/documents";
+const AW_ALGOLIA_TTL_MS = 3600 * 1000;
+const AW_MATCH_TTL_MS = 600 * 1000;
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Range, Content-Type, Accept, Origin, Referer, User-Agent",
+  "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges, Content-Type, Content-Disposition",
+  "Access-Control-Max-Age": "86400",
+};
+
+function withCors(headers) {
+  const out = new Headers(headers || {});
+  for (const [key, value] of Object.entries(CORS_HEADERS)) out.set(key, value);
+  return out;
+}
+
+function jsonResponse(payload, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: withCors({ "Content-Type": "application/json; charset=utf-8" }),
+  });
+}
+
+function corsPreflight() {
+  return new Response(null, { status: 204, headers: withCors({}) });
+}
+
+function errorText(exc) {
+  if (!exc) return "unknown error";
+  if (typeof exc === "string") return exc;
+  return exc.message ? exc.message : String(exc);
+}
+
+async function timedFetch(url, options = {}, timeoutMs = TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const merged = Object.assign({}, options, { signal: controller.signal });
+    return await fetch(url, merged);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function normaliseQuality(value) {
+  const q = String(value || "").trim().toLowerCase();
+  return ["fhd", "hd", "sd"].includes(q) ? q : "fhd";
+}
+
+function normaliseSearchTitle(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0600-\u06ff]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function episodeSortKey(episode) {
+  const value = parseFloat(String(episode));
+  return Number.isFinite(value) ? value : 0;
+}
+
+// ------------------------------------------------------------ Animeify client
+
+async function animeifyApi(endpoint, params) {
+  const body = new URLSearchParams();
+  for (const [key, value] of Object.entries(params || {})) body.set(key, String(value));
+  body.set("Token", ANIMEIFY_TOKEN);
+  const resp = await timedFetch(ANIMEIFY_BASE + endpoint, {
+    method: "POST",
+    headers: {
+      "User-Agent": UA,
+      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+    },
+    body: body.toString(),
+  });
+  if (resp.status !== 200) {
+    throw new Error(`${endpoint} returned HTTP ${resp.status}`);
+  }
+  const text = (await resp.text()).trim();
+  if (!text) return [];
+  try {
+    return JSON.parse(text);
+  } catch (exc) {
+    throw new Error(`${endpoint} returned non-JSON: ${errorText(exc)}`);
+  }
+}
+
+function thumbUrl(name) {
+  const clean = String(name || "").trim();
+  return clean ? ANIMEIFY_THUMBS + clean : "";
+}
+
+function shapeAnime(item) {
+  const obj = item || {};
+  return {
+    anime_id: obj.AnimeId || "",
+    title: obj.EN_Title || obj.AnimeId || "",
+    ar_title: obj.AR_Title || "",
+    thumbnail: thumbUrl(obj.Thumbnail),
+    genres: obj.Genres || "",
+    type: obj.Type || "",
+    status: obj.Status || "",
+    episodes: obj.Episodes || "",
+    aired: obj.Premiered || obj.Aired || "",
+    score: obj.Score || "",
+    relation_id: obj.RelationId || "",
+    source: "animeify",
+  };
+}
+
+function shapeEpisode(episode) {
+  const obj = episode || {};
+  return {
+    episode: obj.Episode,
+    released: obj.Released || "",
+    marked: obj.MarkedAs || "",
+    hosts: {
+      fhd: Boolean(obj.GDFhdQ || obj.FRFhdQ),
+      hd: Boolean(obj.GDLink || obj.FRLink || obj.MALink),
+      sd: Boolean(obj.FRLowQ),
+      drive: Boolean(obj.GDLink || obj.GDFhdQ),
+      mediafire: Boolean(obj.FRLink || obj.FRFhdQ || obj.FRLowQ),
+      mega: Boolean(obj.MALink),
+    },
+  };
+}
+
+const animeify = {
+  latestAnime: (start = 0) =>
+    animeifyApi("anime/load_latest_anime.php", { UserId: "0", Language: "en", From: String(start) }),
+  latestEpisodes: (start = 0) =>
+    animeifyApi("episodes/load_latest_episodes.php", { UserId: "0", Language: "en", From: String(start) }),
+  search: (query, start = 0) =>
+    animeifyApi("anime/load_anime_list_v2.php", {
+      UserId: "0",
+      Language: "en",
+      FilterType: "SEARCH",
+      FilterData: query,
+      Type: "",
+      From: String(start),
+    }),
+  episodes: (animeId) => animeifyApi("episodes/load_episodes.php", { AnimeID: animeId }),
+  relatedAnime: (relationId) =>
+    animeifyApi("anime/load_related_anime.php", {
+      UserId: "0",
+      RelationId: String(relationId).trim(),
+      Language: "en",
+    }),
+};
+
+// -------------------------------------------------------- Anime Witcher client
+
+const AW_PREFIX = "aw:";
+const AW_HOST_PRIORITY = ["PD", "GD", "MF", "MF2", "MG"];
+const AW_QUALITY_ORDER = { fhd: ["fhd", "hd", "sd"], hd: ["hd", "sd", "fhd"], sd: ["sd", "hd", "fhd"] };
+
+const GENRE_AR_MAP = {
+  action: ["اكشن"], adventure: ["مغامرات", "مغامرة"], comedy: ["كوميدي"], drama: ["دراما"],
+  fantasy: ["خيال", "فانتازيا"], "sci-fi": ["خيال علمي"], romance: ["رومانسي", "رومنسي"],
+  ecchi: ["ايتشي"], harem: ["حريم"], isekai: ["عالم مختلف"], school: ["مدرسي"],
+  mystery: ["غموض"], horror: ["رعب"], sports: ["رياضي", "رياضات قتالية"],
+  "slice of life": ["شريحة من الحياة"], supernatural: ["خارق للطبيعة"], historical: ["تاريخي"],
+  "super power": ["قوة خارقة"], military: ["عسكري"], mecha: ["ميكا"], shounen: ["شونين"],
+  shoujo: ["شوجو"], seinen: ["سينين"], josei: ["جوسي"], psychological: ["نفسي"],
+  thriller: ["تشويق"], music: ["موسيقي"], gore: ["دموي"], "martial arts": ["فنون قتالية"],
+  space: ["فضاء"], detective: ["تحقيق"], mythology: ["اساطير"], parody: ["محاكاة ساخرة"],
+  reincarnation: ["اعادة بعث"], samurai: ["ساموراي"], vampire: ["مصاصي دماء"],
+  "time travel": ["سفر عبر الزمن"], game: ["لعبة", "لعبة استراتيجية"], gourmet: ["طعام"],
+  racing: ["سباق"], kids: ["اطفال"], demons: ["شياطين"], magic: ["سحر"],
+};
+
+const AR_TO_EN_GENRE = (() => {
+  const map = {};
+  for (const [en, list] of Object.entries(GENRE_AR_MAP)) {
+    for (const ar of list) map[ar] = en;
+  }
+  return map;
+})();
+
+let awAlgoliaCfg = { appId: "", apiKey: "", fetchedAt: 0 };
+const awMatchCache = new Map();
+
+function isAwId(animeId) {
+  return typeof animeId === "string" && animeId.startsWith(AW_PREFIX);
+}
+
+function stripAwPrefix(animeId) {
+  const text = String(animeId || "");
+  return text.startsWith(AW_PREFIX) ? text.slice(AW_PREFIX.length) : text;
+}
+
+function makeAwId(docId) {
+  const clean = stripAwPrefix(docId).trim();
+  return clean ? AW_PREFIX + clean : "";
+}
+
+function enc(value) {
+  return encodeURIComponent(String(value));
+}
+
+function normaliseGenre(genre) {
+  return String(genre || "").trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+function normaliseYear(year) {
+  const match = String(year || "").trim().match(/\b(19|20)\d{2}\b/);
+  return match ? match[0] : "";
+}
+
+function genreArTags(genre) {
+  const key = normaliseGenre(genre);
+  if (!key) return [];
+  if (GENRE_AR_MAP[key]) return GENRE_AR_MAP[key];
+  if (AR_TO_EN_GENRE[key]) return GENRE_AR_MAP[AR_TO_EN_GENRE[key]] || [];
+  return [];
+}
+
+function foldArabic(text) {
+  let out = "";
+  for (const ch of String(text || "")) {
+    if ("أإآٱ".includes(ch)) out += "ا";
+    else if (ch === "ة") out += "ه";
+    else if (ch === "ى") out += "ي";
+    else if (ch === "ؤ") out += "و";
+    else if (ch === "ئ") out += "ي";
+    else out += ch;
+  }
+  return out;
+}
+
+function matchesGenre(genresText, genre) {
+  const rawKey = normaliseGenre(genre);
+  if (!rawKey) return true;
+  const key = foldArabic(rawKey);
+  const raw = String(genresText || "").trim();
+  if (!raw) return false;
+  const tokens = new Set(
+    raw.split(/[,·/|]+/).map((part) => foldArabic(part.trim().toLowerCase().replace(/\s+/g, " "))).filter(Boolean)
+  );
+  const enKey = AR_TO_EN_GENRE[rawKey] || AR_TO_EN_GENRE[key] || key;
+  const arTags = (GENRE_AR_MAP[enKey] || []).map(foldArabic);
+  if (tokens.has(enKey) || tokens.has(key)) return true;
+  if (arTags.some((tag) => tokens.has(tag))) return true;
+  if (enKey !== "fantasy" && foldArabic(raw.toLowerCase()).includes(enKey)) return true;
+  return false;
+}
+
+function matchesYear(airedText, year) {
+  const target = normaliseYear(year);
+  if (!target) return true;
+  return new RegExp("\\b" + target + "\\b").test(String(airedText || ""));
+}
+
+function decodeFirestoreValue(value) {
+  if (!value || typeof value !== "object") return value;
+  if ("stringValue" in value) return value.stringValue;
+  if ("integerValue" in value) return parseInt(value.integerValue, 10);
+  if ("doubleValue" in value) return Number(value.doubleValue);
+  if ("booleanValue" in value) return Boolean(value.booleanValue);
+  if ("nullValue" in value) return null;
+  if ("arrayValue" in value) return (value.arrayValue.values || []).map(decodeFirestoreValue);
+  if ("mapValue" in value) return decodeFirestoreFields(value.mapValue.fields || {});
+  if ("timestampValue" in value) return value.timestampValue;
+  return null;
+}
+
+function decodeFirestoreFields(fields) {
+  const out = {};
+  for (const [key, value] of Object.entries(fields || {})) out[key] = decodeFirestoreValue(value);
+  return out;
+}
+
+function decodeFirestoreDoc(doc) {
+  return decodeFirestoreFields((doc && doc.fields) || {});
+}
+
+async function firestoreGet(path, params) {
+  const url = new URL(FIRESTORE_BASE + "/" + path);
+  if (params) {
+    for (const [key, value] of Object.entries(params)) url.searchParams.set(key, String(value));
+  }
+  const resp = await timedFetch(url.toString(), { headers: { "User-Agent": UA } });
+  if (resp.status === 404) return null;
+  if (resp.status !== 200) throw new Error(`animewitcher firestore ${path} HTTP ${resp.status}`);
+  return resp.json();
+}
+
+async function fetchAlgoliaConfig() {
+  const service = await firestoreGet("Settings/search_service").catch(() => null);
+  if (service) {
+    const data = decodeFirestoreDoc(service);
+    const appId = String(data.app_id || "").trim();
+    const apiKey = String(data.browseApiKey || data.api_key || "").trim();
+    if (appId && apiKey) return { appId, apiKey };
+  }
+  const constants = await firestoreGet("Settings/constants").catch(() => null);
+  if (constants) {
+    const data = decodeFirestoreDoc(constants);
+    const ss = data.search_settings || {};
+    const appId = String(ss.app_id_v3 || ss.app_id || "").trim();
+    const apiKey = String(ss.browse_api_key || ss.api_key || "").trim();
+    if (appId && apiKey) return { appId, apiKey };
+  }
+  if (awAlgoliaCfg.appId && awAlgoliaCfg.apiKey) {
+    return { appId: awAlgoliaCfg.appId, apiKey: awAlgoliaCfg.apiKey };
+  }
+  throw new Error("animewitcher could not load Algolia config");
+}
+
+async function getAlgoliaConfig(force = false) {
+  const now = Date.now();
+  if (!force && awAlgoliaCfg.appId && awAlgoliaCfg.apiKey && now - awAlgoliaCfg.fetchedAt < AW_ALGOLIA_TTL_MS) {
+    return { appId: awAlgoliaCfg.appId, apiKey: awAlgoliaCfg.apiKey };
+  }
+  let cfg;
+  try {
+    cfg = await fetchAlgoliaConfig();
+  } catch (exc) {
+    if (awAlgoliaCfg.appId && awAlgoliaCfg.apiKey) {
+      return { appId: awAlgoliaCfg.appId, apiKey: awAlgoliaCfg.apiKey };
+    }
+    throw exc;
+  }
+  awAlgoliaCfg = { appId: cfg.appId, apiKey: cfg.apiKey, fetchedAt: now };
+  return cfg;
+}
+
+async function algoliaQuery(index, query = "", hitsPerPage = 20, facetFilters = null) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { appId, apiKey } = await getAlgoliaConfig(attempt > 0);
+    const url = `https://${appId}-dsn.algolia.net/1/indexes/${enc(index)}/query`;
+    const payload = { query, hitsPerPage, page: 0 };
+    if (facetFilters && facetFilters.length) payload.facetFilters = facetFilters;
+    const resp = await timedFetch(url, {
+      method: "POST",
+      headers: {
+        "User-Agent": UA,
+        "X-Algolia-Application-Id": appId,
+        "X-Algolia-API-Key": apiKey,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+    if ([401, 403].includes(resp.status) && attempt === 0) continue;
+    if (resp.status !== 200) throw new Error(`animewitcher algolia ${index} HTTP ${resp.status}`);
+    const data = await resp.json();
+    return data.hits || [];
+  }
+  return [];
+}
+
+function pickPoster(hit) {
+  for (const key of ["poster", "aniList_poster"]) {
+    const obj = hit[key];
+    if (obj && typeof obj === "object") {
+      const url = obj.large || obj.medium || "";
+      if (url) return url;
+    }
+  }
+  return hit.poster_uri || hit.cover_uri || hit.thumb_uri || "";
+}
+
+function shapeAwHit(hit) {
+  let docId = String(hit.objectID || hit.name || "").trim();
+  if (!docId && typeof hit.doc_ref === "string") docId = hit.doc_ref.split("/").pop().trim();
+  if (!docId && typeof hit.path === "string") docId = hit.path.split("/").pop().trim();
+  const details = hit.details && typeof hit.details === "object" ? hit.details : {};
+  const rating = hit.rating && typeof hit.rating === "object" ? hit.rating : {};
+  let score = rating.rate || hit.average_rate || "";
+  if (typeof score === "number" && !Number.isNaN(score)) score = String(Number(score.toFixed(2)));
+  const tags = Array.isArray(hit.tags) ? hit.tags.filter((t) => typeof t === "string") : [];
+  const epsRaw = String(details.eps_num || "");
+  const epsMatch = epsRaw.match(/\d+/);
+  return {
+    anime_id: makeAwId(docId),
+    title: hit.name || docId,
+    ar_title: "",
+    thumbnail: pickPoster(hit),
+    genres: tags.join(" · "),
+    type: hit.type || "",
+    status: details.state || "",
+    episodes: epsMatch ? epsMatch[0] : "",
+    aired: details.year || details.season || hit.season || "",
+    score: score === 0 ? "0" : String(score || ""),
+    relation_id: "",
+    source: "animewitcher",
+    source_label: "Anime Witcher",
+  };
+}
+
+async function awSearchRaw(query = "", hitsPerPage = 20, genre = "", year = "") {
+  const q = String(query || "").trim();
+  const genreKey = normaliseGenre(genre);
+  const yearVal = normaliseYear(year);
+  if (!q && !genreKey && !yearVal) return [];
+  const facetFilters = [];
+  if (genreKey) {
+    const arTags = genreArTags(genreKey);
+    if (arTags.length) facetFilters.push(arTags.map((tag) => `tags:${tag}`));
+    else facetFilters.push([`tags:${String(genre).trim()}`]);
+  }
+  if (yearVal) facetFilters.push([`details.year:${yearVal}`]);
+  return algoliaQuery("series", q, hitsPerPage, facetFilters.length ? facetFilters : null);
+}
+
+async function awSearch(query = "", hitsPerPage = 20, genre = "", year = "") {
+  const hits = await awSearchRaw(query, hitsPerPage, genre, year);
+  return hits.map(shapeAwHit);
+}
+
+async function awAnimeDetails(animeId) {
+  const docId = stripAwPrefix(animeId).trim();
+  if (!docId) return {};
+  const doc = await firestoreGet(`anime_list/${enc(docId)}`).catch(() => null);
+  return doc ? decodeFirestoreDoc(doc) : {};
+}
+
+function parseEpisodeToken(docId, name) {
+  const raw = String(docId || "").trim();
+  if (raw) {
+    const match = raw.match(/^(\d+)(?:\.(\d+))?$/);
+    if (match) {
+      const whole = String(parseInt(match[1], 10));
+      const frac = match[2];
+      if (frac && parseInt(frac, 10) !== 0) return `${whole}.${frac.replace(/0+$/, "")}`;
+      return whole;
+    }
+    const num = raw.match(/(\d+(?:\.\d+)?)/);
+    if (num) return parseEpisodeToken(num[1]);
+  }
+  if (name) {
+    const num = String(name).match(/(\d+(?:\.\d+)?)/);
+    if (num) return parseEpisodeToken(num[1]);
+  }
+  return raw;
+}
+
+async function awEpisodes(animeId) {
+  const docId = stripAwPrefix(animeId).trim();
+  if (!docId) return [];
+  const encoded = enc(docId);
+  const summary = await firestoreGet(`anime_list/${encoded}/episodes_summery/summery`).catch(() => null);
+  let rawEps = [];
+  if (summary) {
+    rawEps = decodeFirestoreDoc(summary).episodes || [];
+  } else {
+    const listing = await firestoreGet(`anime_list/${encoded}/episodes`, { pageSize: 300 }).catch(() => null);
+    for (const doc of (listing && listing.documents) || []) {
+      const decoded = decodeFirestoreDoc(doc);
+      decoded.doc_id = String(doc.name || "").split("/").pop();
+      rawEps.push(decoded);
+    }
+  }
+  const rows = [];
+  for (const entry of rawEps) {
+    if (!entry || typeof entry !== "object") continue;
+    const epDocId = String(entry.doc_id || "").trim();
+    const epNum = parseEpisodeToken(epDocId, entry.name);
+    if (!epNum) continue;
+    rows.push({
+      Episode: epNum,
+      doc_id: epDocId,
+      Released: "",
+      MarkedAs: entry.filler ? "filler" : "",
+      Title: entry.title_translated || entry.title_en || "",
+      Thumbnail: entry.thumb_uri || "",
+    });
+  }
+  return rows;
+}
+
+async function findAwEpisodeDocId(docId, episode) {
+  const target = String(episode).trim();
+  const targetNorm = parseEpisodeToken(target);
+  const rows = await awEpisodes(docId).catch(() => []);
+  for (const row of rows) {
+    if (row.doc_id === target || String(row.Episode) === target || String(row.Episode) === targetNorm) {
+      return row.doc_id;
+    }
+    if (parseFloat(row.Episode) === parseFloat(targetNorm)) return row.doc_id;
+  }
+  const match = target.match(/^(\d+)(?:\.(\d+))?$/);
+  if (match) {
+    let padded = String(parseInt(match[1], 10)).padStart(3, "0");
+    if (match[2] && parseInt(match[2], 10) !== 0) padded += "." + match[2].replace(/0+$/, "");
+    return padded;
+  }
+  return target;
+}
+
+async function awEpisodeServers(animeId, episode) {
+  const docId = stripAwPrefix(animeId).trim();
+  const epDocId = await findAwEpisodeDocId(docId, episode);
+  const path = `anime_list/${enc(docId)}/episodes/${enc(epDocId)}/servers2/all_servers`;
+  const doc = await firestoreGet(path).catch(() => null);
+  if (!doc) return [];
+  const servers = decodeFirestoreDoc(doc).servers || [];
+  return servers.filter((entry) => entry && typeof entry === "object" && String(entry.link || "").trim());
+}
+
+function hostFlagsFromMap(serversMap) {
+  const s = serversMap && typeof serversMap === "object" ? serversMap : {};
+  const pd = Boolean(s.PD);
+  const gd = Boolean(s.GD);
+  const mf = Boolean(s.MF || s.MF2);
+  const mg = Boolean(s.MG);
+  const any = pd || gd || mf || mg;
+  return { fhd: any, hd: any, sd: any, pixeldrain: pd, drive: gd, mediafire: mf, mega: mg };
+}
+
+// ------------------------------------------------------------------ resolvers
+
+const OKRU_RANK = { mobile: 1, lowest: 2, low: 3, sd: 4, hd: 5, full: 6, quad: 7, ultra: 8 };
+const OKRU_TIER = { mobile: "sd", lowest: "sd", low: "sd", sd: "sd", hd: "hd", full: "fhd", quad: "fhd", ultra: "fhd" };
+
+function parseContentRangeTotal(header) {
+  const match = String(header || "").match(/\/(\d+)\s*$/);
+  return match ? parseInt(match[1], 10) : null;
+}
+
+async function resolveGoogleDrive(fileId) {
+  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?key=${GOOGLE_DRIVE_KEY}&alt=media`;
+  const resp = await timedFetch(url, {
+    headers: { "User-Agent": UA, Range: "bytes=0-0" },
+  });
+  try {
+    if (![200, 206].includes(resp.status)) throw new Error(`google drive HTTP ${resp.status}`);
+    return { host: "drive", url, size: parseContentRangeTotal(resp.headers.get("Content-Range")) };
+  } finally {
+    if (resp.body) resp.body.cancel().catch(() => undefined);
+  }
+}
+
+function decodeHtmlEntities(text) {
+  return String(text || "").replace(/&amp;/g, "&").replace(/&#x2F;/g, "/").replace(/&quot;/g, '"');
+}
+
+async function resolveMediafire(code) {
+  const resp = await timedFetch(`https://www.mediafire.com/file/${encodeURIComponent(code)}`, {
+    headers: { "User-Agent": UA },
+  });
+  if (resp.status !== 200) throw new Error(`mediafire HTTP ${resp.status}`);
+  const html = await resp.text();
+  const match = html.match(/https:\/\/download[^\s"']+/i);
+  if (!match) throw new Error("mediafire page has no direct link");
+  return { host: "mediafire", url: decodeHtmlEntities(match[0]) };
+}
+
+function unpackMegaKey(keyB64) {
+  let clean = String(keyB64 || "").trim().replace(/-/g, "+").replace(/_/g, "/");
+  while (clean.length % 4) clean += "=";
+  const raw = atob(clean);
+  if (raw.length !== 32) throw new Error(`mega key length ${raw.length}`);
+  const bytes = new Uint8Array(32);
+  for (let i = 0; i < 32; i += 1) bytes[i] = raw.charCodeAt(i);
+  const aesKey = new Uint8Array(16);
+  for (let i = 0; i < 16; i += 1) aesKey[i] = bytes[i] ^ bytes[i + 16];
+  const nonce = bytes.slice(16, 24);
+  return { aesKey, nonce };
+}
+
+async function resolveMega(link) {
+  const text = String(link || "");
+  const bang = text.indexOf("!");
+  if (bang < 0) throw new Error("mega link has no key part");
+  const handle = text.slice(0, bang);
+  const { aesKey, nonce } = unpackMegaKey(text.slice(bang + 1));
+  const resp = await timedFetch(`https://g.api.mega.co.nz/cs?id=0&n=${encodeURIComponent(handle)}`, {
+    method: "POST",
+    headers: { "User-Agent": UA, "Content-Type": "application/json" },
+    body: JSON.stringify([{ a: "g", g: 1, p: handle, ssl: 1 }]),
+  });
+  if (resp.status !== 200) throw new Error(`mega HTTP ${resp.status}`);
+  let node = await resp.json();
+  if (Array.isArray(node)) node = node[0];
+  if (typeof node === "number") throw new Error(`mega error ${node} (-9 removed, -16 quota)`);
+  if (!node || !node.g) throw new Error("mega gave no download URL");
+  return {
+    host: "mega",
+    url: node.g,
+    size: node.s || null,
+    referer: "https://mega.nz/",
+    aesKey,
+    nonce,
+  };
+}
+
+async function resolveOkru(videoId) {
+  const mid = String(videoId || "").trim();
+  if (!mid) throw new Error("ok.ru empty video id");
+  const referer = `https://ok.ru/videoembed/${mid}`;
+  const resp = await timedFetch(`https://ok.ru/dk?cmd=videoPlayerMetadata&mid=${encodeURIComponent(mid)}`, {
+    method: "POST",
+    headers: { "User-Agent": UA, Referer: referer, "Content-Type": "application/x-www-form-urlencoded" },
+    body: "",
+  });
+  if (resp.status !== 200) throw new Error(`ok.ru HTTP ${resp.status}`);
+  let meta;
+  try {
+    meta = await resp.json();
+  } catch (exc) {
+    throw new Error(`ok.ru returned non-JSON: ${errorText(exc)}`);
+  }
+  if (!meta || typeof meta !== "object") throw new Error("ok.ru returned no streams");
+  if (meta.error || meta.failReason) throw new Error(`ok.ru error: ${meta.error || meta.failReason}`);
+  const videos = (meta.videos || []).filter((v) => v && typeof v === "object" && v.url);
+  if (!videos.length) {
+    if (meta.hlsManifestUrl || meta.ondemandHls) throw new Error("ok.ru returned HLS-only stream (no direct MP4)");
+    throw new Error("ok.ru returned no streams");
+  }
+  let best = videos[0];
+  let bestRank = -1;
+  for (const v of videos) {
+    const rank = OKRU_RANK[String(v.name || "").toLowerCase()] || 0;
+    if (rank > bestRank) {
+      bestRank = rank;
+      best = v;
+    }
+  }
+  const name = String(best.name || "").toLowerCase();
+  return {
+    host: "ok.ru",
+    url: best.url,
+    size: best.size || null,
+    referer,
+    tier: OKRU_TIER[name] || "hd",
+  };
+}
+
+async function resolvePixeldrain(link) {
+  const text = String(link || "").trim();
+  const match = text.match(/pixeldrain\.com\/(?:u|api\/file)\/([A-Za-z0-9_-]+)/i);
+  if (!match) throw new Error(`pixeldrain unsupported link: ${text}`);
+  const url = `https://pixeldrain.com/api/file/${match[1]}`;
+  const resp = await timedFetch(url, {
+    headers: { "User-Agent": UA, Range: "bytes=0-0", Referer: "https://pixeldrain.com/" },
+  });
+  try {
+    if (![200, 206].includes(resp.status)) throw new Error(`pixeldrain HTTP ${resp.status}`);
+    const ctype = (resp.headers.get("Content-Type") || "").toLowerCase();
+    if (ctype.includes("text/html") || ctype.includes("application/json")) {
+      throw new Error(`pixeldrain returned ${ctype} instead of video`);
+    }
+    let size = parseContentRangeTotal(resp.headers.get("Content-Range"));
+    if (size === null) {
+      const len = resp.headers.get("Content-Length");
+      if (len && /^\d+$/.test(len)) size = parseInt(len, 10);
+    }
+    return { host: "pixeldrain", url, size, referer: "https://pixeldrain.com/" };
+  } finally {
+    if (resp.body) resp.body.cancel().catch(() => undefined);
+  }
+}
+
+// ------------------------------------------- Web Crypto AES-128-CTR (Mega)
+//
+// Mega's counter block is nonce (8 bytes) || bigEndian64(block index), and block i
+// is encrypted with AES-128 to give 16 keystream bytes. Web Crypto has no raw ECB,
+// so each counter block is run through AES-CTR (length 128) once: a single block of
+// zeroes encrypts to exactly the CTR keystream for that block.
+
+async function importMegaKey(aesKey) {
+  return globalThis.crypto.subtle.importKey("raw", aesKey, { name: "AES-CTR" }, false, ["encrypt"]);
+}
+
+function counterBlock(nonce, blockIndex) {
+  const iv = new Uint8Array(16);
+  iv.set(nonce.slice(0, 8), 0);
+  let value = BigInt(blockIndex);
+  for (let i = 15; i >= 8; i -= 1) {
+    iv[i] = Number(value & 0xffn);
+    value >>= 8n;
+  }
+  return iv;
+}
+
+/** Encrypt `count` zero bytes with AES-CTR starting at counter block `startBlock`. */
+async function ctrKeystream(key, nonce, startBlock, byteLength) {
+  const counter = counterBlock(nonce, startBlock);
+  const result = await globalThis.crypto.subtle.encrypt(
+    { name: "AES-CTR", counter, length: 128 },
+    key,
+    new Uint8Array(byteLength)
+  );
+  return new Uint8Array(result);
+}
+
+/**
+ * AES-128-CTR decrypt `data` at byte offset `byteOffset`.
+ * `length: 128` makes Web Crypto increment the whole 16-byte counter as a
+ * big-endian integer, so a counter block of nonce||index advances correctly even
+ * past 255 blocks. Requests are split into 4 KiB chunks to bound memory.
+ */
+async function aesCtrDecrypt(aesKey, nonce, data, byteOffset = 0) {
+  if (!data || data.length === 0) return new Uint8Array(0);
+  const key = await importMegaKey(aesKey);
+  const out = new Uint8Array(data.length);
+  let produced = 0;
+  while (produced < data.length) {
+    const absolute = byteOffset + produced;
+    const startBlock = Math.floor(absolute / 16);
+    const inBlock = absolute % 16;
+    const remaining = data.length - produced;
+    const span = Math.min(remaining + inBlock, 4096);
+    const keystream = await ctrKeystream(key, nonce, startBlock, span);
+    const usable = Math.min(span - inBlock, remaining);
+    for (let i = 0; i < usable; i += 1) {
+      out[produced + i] = data[produced + i] ^ keystream[inBlock + i];
+    }
+    produced += usable;
+  }
+  return out;
+}
+
+// ----------------------------------------------------------- title matching
+
+const ROMAN_SEASON = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8 };
+const WORD_SEASON = {
+  first: 1, second: 2, third: 3, fourth: 4, fifth: 5,
+  sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10,
+};
+const SEASON_RES = [
+  /^(.+?)\s+Season\s+(\d{1,2})\s*$/i,
+  /^(.+?)\s+(?:(\d{1,2})(?:st|nd|rd|th)|(?:First|Second|Third|Fourth|Fifth|Sixth|Seventh|Eighth|Ninth|Tenth))\s+Season\s*$/i,
+  /^(.+?)\s*[-–—:]?\s*S(\d{1,2})\s*$/i,
+  /^(.+?)\s+(?:Part|Cour)\s+(\d{1,2})\s*$/i,
+  /^(.+?)\s+Season\s+([IVX]{1,4})\s*$/i,
+  /^(.+?)\s+(II|III|IV|V|VI|VII|VIII)\s*$/,
+];
+
+function normText(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0600-\u06ff]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseTitleSeason(title) {
+  const text = String(title || "").replace(/\s+/g, " ").trim();
+  if (!text) return { base: "", season: 1, explicit: false };
+  for (const pattern of SEASON_RES) {
+    const match = text.match(pattern);
+    if (!match) continue;
+    const base = match[1].trim().replace(/^[\s\-–—:]+|[\s\-–—:]+$/g, "");
+    if (!base) continue;
+    let raw = match[2];
+    if (!raw) {
+      const word = text.match(/(First|Second|Third|Fourth|Fifth|Sixth|Seventh|Eighth|Ninth|Tenth)/i);
+      raw = word ? String(WORD_SEASON[word[1].toLowerCase()] || 0) : "0";
+    }
+    const season = /^\d+$/.test(raw) ? parseInt(raw, 10) : ROMAN_SEASON[raw.toUpperCase()] || 0;
+    if (season >= 1) return { base, season, explicit: true };
+  }
+  if (text.includes(":")) {
+    const left = text.split(":")[0].trim();
+    const inner = parseTitleSeason(left);
+    if (inner.explicit) return inner;
+  }
+  return { base: text, season: 1, explicit: false };
+}
+
+function candidateTitles(hit) {
+  const names = [];
+  for (const key of ["name", "objectID"]) {
+    const val = hit[key];
+    if (typeof val === "string" && val.trim()) names.push(val.trim());
+  }
+  const alt = hit.alternative_titles;
+  if (alt && typeof alt === "object" && typeof alt.en === "string" && alt.en.trim()) names.push(alt.en.trim());
+  const details = hit.details;
+  if (details && typeof details === "object" && typeof details.english_title === "string" && details.english_title.trim()) {
+    names.push(details.english_title.trim());
+  }
+  if (Array.isArray(hit.other_names)) {
+    for (const item of hit.other_names) {
+      if (typeof item === "string" && item.trim()) names.push(item.trim());
+    }
+  }
+  return names;
+}
+
+function scoreCandidate(targetTitle, hit) {
+  const targetFull = normText(targetTitle);
+  const targetParsed = parseTitleSeason(targetTitle);
+  const targetBase = normText(targetParsed.base);
+  const targetShort = normText(targetParsed.base.split(":")[0]);
+  const targetTokens = new Set(targetBase.split(" ").filter(Boolean));
+  let best = 0;
+  for (const name of candidateTitles(hit)) {
+    const full = normText(name);
+    if (!full) continue;
+    if (full === targetFull) return 100;
+    const parsed = parseTitleSeason(name);
+    if (parsed.season !== targetParsed.season) continue;
+    const base = normText(parsed.base);
+    const short = normText(parsed.base.split(":")[0]);
+    let score = 0;
+    if (base === targetBase && targetBase) {
+      score = targetParsed.explicit || parsed.explicit ? 92 : 88;
+    } else if (targetShort && short && short === targetShort) {
+      score = 84;
+    } else {
+      const tokens = new Set(base.split(" ").filter(Boolean));
+      if (!targetTokens.size || !tokens.size) continue;
+      let overlapCount = 0;
+      for (const token of targetTokens) if (tokens.has(token)) overlapCount += 1;
+      const overlap = overlapCount / Math.max(targetTokens.size, tokens.size);
+      if (overlap < 0.7) continue;
+      score = Math.floor(60 + overlap * 25);
+    }
+    if (score > best) best = score;
+  }
+  return best;
+}
+
+async function findAwMatch(title) {
+  const key = normText(title);
+  if (!key) return null;
+  const cached = awMatchCache.get(key);
+  if (cached && Date.now() - cached.at < AW_MATCH_TTL_MS) return cached.docId;
+  const parsed = parseTitleSeason(title);
+  const queries = [String(title).trim()];
+  if (parsed.base && normText(parsed.base) !== key) queries.push(parsed.base);
+  const shortBase = parsed.base.split(":")[0].trim();
+  if (shortBase && !queries.some((q) => normText(q) === normText(shortBase))) queries.push(shortBase);
+  const seen = new Set();
+  const candidates = [];
+  for (const q of queries) {
+    let hits = [];
+    try {
+      hits = await awSearchRaw(q, 10);
+    } catch (exc) {
+      hits = [];
+    }
+    for (const hit of hits) {
+      const docId = String(hit.objectID || hit.name || "").trim();
+      if (!docId || seen.has(docId)) continue;
+      seen.add(docId);
+      candidates.push({ docId, hit });
+    }
+    if (candidates.some((c) => scoreCandidate(title, c.hit) >= 92)) break;
+  }
+  let bestId = null;
+  let bestScore = 0;
+  for (const c of candidates) {
+    const score = scoreCandidate(title, c.hit);
+    if (score > bestScore) {
+      bestId = c.docId;
+      bestScore = score;
+    }
+  }
+  if (bestScore < 70 || !bestId) return null;
+  awMatchCache.set(key, { docId: bestId, at: Date.now() });
+  return bestId;
+}
+
+// ------------------------------------------------------ episode resolution
+
+const ANIMEIFY_QUALITY_ORDER = {
+  fhd: ["GDFhdQ", "FRFhdQ", "GDLink", "FRLink", "MALink", "FRLowQ", "OKLink"],
+  hd: ["GDLink", "FRLink", "MALink", "FRLowQ", "OKLink"],
+  sd: ["FRLowQ", "GDLink", "FRLink", "MALink", "OKLink"],
+};
+const ANIMEIFY_FIELD_TIER = {
+  GDFhdQ: "fhd", FRFhdQ: "fhd", GDLink: "hd", FRLink: "hd", MALink: "hd", FRLowQ: "sd", OKLink: "hd",
+};
+
+function normaliseServerTier(rawQuality) {
+  const text = String(rawQuality || "").trim().toLowerCase();
+  if (text.includes("1080") || text.includes("fhd") || text.includes("full") || text.includes("4k")) return "fhd";
+  if (text.includes("720") || text === "hd") return "hd";
+  if (text.includes("480") || text.includes("360") || text.includes("sd") || text.includes("low")) return "sd";
+  return "hd";
+}
+
+async function resolveAnimeifyRow(row, quality) {
+  const q = normaliseQuality(quality);
+  const order = ANIMEIFY_QUALITY_ORDER[q] || ANIMEIFY_QUALITY_ORDER.fhd;
+  const attempts = [];
+  for (const field of order) {
+    const value = String(row[field] || "").trim();
+    if (!value) continue;
+    try {
+      let info;
+      if (field === "GDLink" || field === "GDFhdQ") info = await resolveGoogleDrive(value);
+      else if (field === "FRLink" || field === "FRFhdQ" || field === "FRLowQ") info = await resolveMediafire(value);
+      else if (field === "OKLink") info = await resolveOkru(value);
+      else info = await resolveMega(value);
+      info.field = field;
+      info.tier = info.tier || ANIMEIFY_FIELD_TIER[field] || q;
+      info.requested = q;
+      info.source = "animeify";
+      attempts.push({ field, ok: true, host: info.host, tier: info.tier });
+      return { info, attempts };
+    } catch (exc) {
+      attempts.push({ field, ok: false, error: errorText(exc) });
+    }
+  }
+  const err = new Error(`every host failed for ${q}: ${JSON.stringify(attempts)}`);
+  err.attempts = attempts;
+  throw err;
+}
+
+function extractDriveId(link) {
+  const a = String(link).match(/drive\.google\.com\/file\/d\/([A-Za-z0-9_-]+)/i);
+  if (a) return a[1];
+  const b = String(link).match(/[?&]id=([A-Za-z0-9_-]+)/i);
+  return b ? b[1] : "";
+}
+
+function extractMediafireCode(link) {
+  const a = String(link).match(/mediafire\.com\/(?:file|file_premium|download)\/([A-Za-z0-9]+)/i);
+  if (a) return a[1];
+  const b = String(link).match(/mediafire\.com\/\?([A-Za-z0-9]+)/i);
+  return b ? b[1] : "";
+}
+
+function extractMegaSpec(link) {
+  const a = String(link).match(/mega\.(?:co\.)?nz\/file\/([A-Za-z0-9_-]+)#([A-Za-z0-9_-]+)/i);
+  if (a) return `${a[1]}!${a[2]}`;
+  const b = String(link).match(/mega\.(?:co\.)?nz\/#!([A-Za-z0-9_-]+)!([A-Za-z0-9_-]+)/i);
+  return b ? `${b[1]}!${b[2]}` : "";
+}
+
+async function resolveAwServerEntry(entry) {
+  const name = String(entry.name || "").trim().toUpperCase();
+  const link = String(entry.link || "").trim();
+  if (!link) throw new Error("empty server link");
+  const lower = link.toLowerCase();
+  if (name === "PD" || lower.includes("pixeldrain.com/")) return resolvePixeldrain(link);
+  if (name === "GD" || lower.includes("drive.google.com/")) {
+    const id = extractDriveId(link);
+    if (!id) throw new Error("drive link missing file id");
+    return resolveGoogleDrive(id);
+  }
+  if (name === "MF" || name === "MF2" || lower.includes("mediafire.com/")) {
+    const code = extractMediafireCode(link);
+    if (!code) throw new Error("mediafire link missing code");
+    return resolveMediafire(code);
+  }
+  if (name === "MG" || lower.includes("mega.nz/") || lower.includes("mega.co.nz/")) {
+    const spec = extractMegaSpec(link);
+    if (!spec) throw new Error("mega link missing handle/key");
+    return resolveMega(spec);
+  }
+  throw new Error(`unsupported host ${name || "unknown"}`);
+}
+
+async function resolveAwEpisode(animeId, episode, quality) {
+  const docId = stripAwPrefix(animeId).trim();
+  const q = normaliseQuality(quality);
+  const servers = await awEpisodeServers(animeId, episode);
+  if (!servers.length) throw new Error(`animewitcher has no servers for ${docId} ep ${episode}`);
+  const supported = [];
+  for (const entry of servers) {
+    if (entry.visible === false) continue;
+    const name = String(entry.name || "").trim().toUpperCase();
+    if (!AW_HOST_PRIORITY.includes(name)) continue;
+    supported.push({ tier: normaliseServerTier(entry.quality), rank: AW_HOST_PRIORITY.indexOf(name), name, entry });
+  }
+  if (!supported.length) {
+    throw new Error(`animewitcher has no supported hosts (PD/GD/MF/MG) for ${docId} ep ${episode}`);
+  }
+  const tierOrder = AW_QUALITY_ORDER[q] || AW_QUALITY_ORDER.fhd;
+  supported.sort((a, b) => {
+    const ai = tierOrder.indexOf(a.tier);
+    const bi = tierOrder.indexOf(b.tier);
+    if (ai !== bi) return ai - bi;
+    return a.rank - b.rank;
+  });
+  const attempts = [];
+  for (const cand of supported) {
+    try {
+      const info = await resolveAwServerEntry(cand.entry);
+      info.field = `AW:${cand.name}:${cand.entry.quality || cand.tier}`;
+      info.tier = cand.tier;
+      info.requested = q;
+      info.source = "animewitcher";
+      info.aw_id = docId;
+      attempts.push({ field: info.field, ok: true, host: info.host, tier: cand.tier });
+      return { info, attempts };
+    } catch (exc) {
+      attempts.push({
+        field: `AW:${cand.name}:${cand.entry.quality || cand.tier}`,
+        ok: false,
+        error: errorText(exc),
+      });
+    }
+  }
+  throw new Error(`animewitcher every host failed for ${docId} ep ${episode} (${q}): ${JSON.stringify(attempts)}`);
+}
+
+async function resolveAwForAnimeify(title, episode, quality) {
+  const docId = await findAwMatch(title);
+  if (!docId) throw new Error(`animewitcher no matching title found for ${JSON.stringify(title)}`);
+  return resolveAwEpisode(docId, episode, quality);
+}
+
+// -------------------------------------------------------------- trailers
+
+const YT_ID_RE = /^[A-Za-z0-9_-]{11}$/;
+const YT_PATTERNS = [
+  /(?:youtube\.com|youtube-nocookie\.com)\/embed\/([A-Za-z0-9_-]{11})/i,
+  /(?:youtube\.com|youtube-nocookie\.com)\/(?:shorts|v|live)\/([A-Za-z0-9_-]{11})/i,
+  /youtube\.com\/watch\?(?:[^#]*&)?v=([A-Za-z0-9_-]{11})/i,
+  /youtu\.be\/([A-Za-z0-9_-]{11})/i,
+];
+
+function extractYoutubeId(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  if (YT_ID_RE.test(text)) return text;
+  for (const pattern of YT_PATTERNS) {
+    const match = text.match(pattern);
+    if (match) return match[1];
+  }
+  return "";
+}
+
+function trailerPayload(youtubeId, source = "") {
+  const yid = extractYoutubeId(youtubeId);
+  if (!yid) return { ok: true, youtube_id: "" };
+  return {
+    ok: true,
+    youtube_id: yid,
+    embed_url: `https://www.youtube-nocookie.com/embed/${yid}?rel=0`,
+    watch_url: `https://www.youtube.com/watch?v=${yid}`,
+    source,
+  };
+}
+
+async function jikanGet(url) {
+  try {
+    const resp = await timedFetch(url, { headers: { "User-Agent": "rokanime-worker/1.0" } }, 10000);
+    if (resp.status !== 200) return null;
+    const data = await resp.json();
+    return data.data;
+  } catch (exc) {
+    return null;
+  }
+}
+
+function jikanTrailerId(item) {
+  if (!item || typeof item !== "object") return "";
+  const tr = item.trailer;
+  if (!tr || typeof tr !== "object") return "";
+  return (
+    extractYoutubeId(tr.youtube_id) ||
+    extractYoutubeId(tr.embed_url) ||
+    extractYoutubeId(tr.url) ||
+    ""
+  );
+}
+
+async function jikanTrailer(malId = "", title = "") {
+  const mal = String(malId || "").trim();
+  if (/^\d+$/.test(mal)) {
+    const item = await jikanGet(`https://api.jikan.moe/v4/anime/${mal}`);
+    const yid = jikanTrailerId(item);
+    if (yid) return yid;
+  }
+  const text = String(title || "").trim();
+  if (text) {
+    const queries = [text];
+    const parsed = parseTitleSeason(text);
+    if (parsed.base && normText(parsed.base) !== normText(text)) queries.push(parsed.base);
+    for (const q of queries) {
+      const data = await jikanGet(`https://api.jikan.moe/v4/anime?q=${enc(q)}&limit=1`);
+      const item = Array.isArray(data) ? data[0] : data;
+      const yid = jikanTrailerId(item);
+      if (yid) return yid;
+    }
+  }
+  return "";
+}
+
+async function findAnimeRaw(animeId, title = "") {
+  const query = animeId && (animeId[0] === "x" || animeId[0] === "X") ? animeId.slice(1) : animeId;
+  const tokens = [];
+  const push = (t) => {
+    const clean = String(t || "").trim();
+    if (clean && !tokens.includes(clean)) tokens.push(clean);
+  };
+  if (title) push(title);
+  push(query);
+  const stemRaw = String(query || "").replace(/_/g, " ").split(" ")[0] || query;
+  const parts = stemRaw.match(/[A-Z]+(?=[A-Z][a-z]|$)|[A-Z]?[a-z]+|\d+/g);
+  if (parts && parts[0] && parts[0].length >= 2) push(parts[0]);
+  for (const len of [8, 6, 5]) {
+    if (stemRaw.length > len) push(stemRaw.slice(0, len));
+  }
+  for (const token of tokens) {
+    let rows = [];
+    try {
+      rows = await animeify.search(token);
+    } catch (exc) {
+      rows = [];
+    }
+    const hit = (rows || []).find((r) => r && r.AnimeId === animeId);
+    if (hit) return hit;
+  }
+  for (const start of [0, 20, 40]) {
+    try {
+      const rows = await animeify.latestAnime(start);
+      const hit = (rows || []).find((r) => r && r.AnimeId === animeId);
+      if (hit) return hit;
+    } catch (exc) {
+      return null;
+    }
+  }
+  return null;
+}
+
+async function resolveTrailer(animeId, title = "") {
+  let malId = "";
+  let yid = "";
+  let source = "";
+  if (isAwId(animeId)) {
+    const details = await awAnimeDetails(animeId).catch(() => ({}));
+    malId = String(details.mal_id || "").trim();
+    title = title || String(details.name || "").trim() || stripAwPrefix(animeId);
+    yid = extractYoutubeId(details.youtube_video_id);
+    if (yid) source = "animewitcher";
+  } else {
+    const found = await findAnimeRaw(animeId, title).catch(() => null);
+    if (found) {
+      yid = extractYoutubeId(found.YTTrailer) || extractYoutubeId(found.Trailer);
+      const rawMal = String(found.MalId_org || found.MalId || "").trim();
+      if (/^\d+$/.test(rawMal)) malId = rawMal;
+      title = title || String(found.EN_Title || "").trim() || animeId;
+      if (yid) source = "animeify";
+    }
+    if (!yid && title) {
+      const awId = await findAwMatch(title).catch(() => null);
+      if (awId) {
+        const awDetails = await awAnimeDetails(awId).catch(() => ({}));
+        if (!malId) {
+          const rawMal = String(awDetails.mal_id || "").trim();
+          if (/^\d+$/.test(rawMal)) malId = rawMal;
+        }
+        yid = extractYoutubeId(awDetails.youtube_video_id);
+        if (yid) source = "animewitcher";
+      }
+    }
+  }
+  if (!yid) {
+    yid = await jikanTrailer(malId, title);
+    if (yid) source = "jikan";
+  }
+  return trailerPayload(yid, source);
+}
+
+// ------------------------------------------------------------- API handlers
+
+async function handleHealthz() {
+  return jsonResponse({
+    ok: true,
+    service: "rokanime-worker",
+    time: new Date().toISOString(),
+  });
+}
+
+async function handleHome() {
+  const errors = {};
+  let newEpisodes = [];
+  let newAnime = [];
+  try {
+    const rows = await animeify.latestEpisodes();
+    newEpisodes = rows.map((entry) => {
+      const episode = shapeEpisode(entry.Episode || {});
+      episode.id = (entry.Episode || {}).eId;
+      return { anime: shapeAnime(entry.Anime || {}), episode };
+    });
+  } catch (exc) {
+    errors.new_episodes = errorText(exc);
+  }
+  try {
+    const rows = await animeify.latestAnime();
+    newAnime = rows.map(shapeAnime);
+  } catch (exc) {
+    errors.new_anime = errorText(exc);
+  }
+  return jsonResponse({ new_episodes: newEpisodes, new_anime: newAnime, errors });
+}
+
+async function handleSearch(url) {
+  const query = (url.searchParams.get("q") || "").trim();
+  const genre = (url.searchParams.get("genre") || "").trim();
+  const year = normaliseYear(url.searchParams.get("year") || "");
+  if (!query && !genre && !year) {
+    return jsonResponse({ results: [], query: "", genre, year, count: 0 });
+  }
+  const results = [];
+  const seenIds = new Set();
+  const seenTitles = new Set();
+  let animeifyError = null;
+  let awError = null;
+  const keep = (item) => matchesGenre(item.genres, genre) && matchesYear(item.aired, year);
+  const addItems = (items, filterIt = true) => {
+    for (const item of items || []) {
+      if (filterIt && !keep(item)) continue;
+      const aid = item.anime_id;
+      if (aid && seenIds.has(aid)) continue;
+      const key = normSearchTitle(item.title);
+      if (key && seenTitles.has(key)) continue;
+      if (aid) seenIds.add(aid);
+      if (key) seenTitles.add(key);
+      results.push(item);
+    }
+  };
+  if (query) {
+    try {
+      addItems((await animeify.search(query)).map(shapeAnime), true);
+    } catch (exc) {
+      animeifyError = errorText(exc);
+    }
+    try {
+      addItems(await awSearch(query, 25, genre, year), true);
+    } catch (exc) {
+      awError = errorText(exc);
+    }
+  } else {
+    try {
+      addItems((await animeify.latestAnime(0)).map(shapeAnime), true);
+    } catch (exc) {
+      animeifyError = errorText(exc);
+    }
+    try {
+      addItems(await awSearch("", 40, genre, year), true);
+    } catch (exc) {
+      awError = errorText(exc);
+    }
+  }
+  const limited = query ? results : results.slice(0, 40);
+  if (animeifyError && awError && !limited.length) {
+    return jsonResponse({ results: [], error: animeifyError, query, genre, year }, 502);
+  }
+  const payload = { results: limited, query, genre, year, count: limited.length };
+  if (animeifyError) payload.animeify_error = animeifyError;
+  if (awError) payload.animewitcher_error = awError;
+  return jsonResponse(payload);
+}
+
+function normSearchTitle(text) {
+  return String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0600-\u06ff]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function handleAnime(url) {
+  const animeId = (url.searchParams.get("id") || "").trim();
+  let source = (url.searchParams.get("source") || "").trim().toLowerCase();
+  const titleParam = (url.searchParams.get("title") || "").trim();
+  if (!animeId) return jsonResponse({ error: "id is required" }, 400);
+  const isAw = source === "animewitcher" || isAwId(animeId);
+  let rows = [];
+  let awName = "";
+  let awHosts = null;
+  try {
+    if (isAw) {
+      const details = await awAnimeDetails(animeId);
+      awName = String(details.name || "").trim();
+      awHosts = hostFlagsFromMap(details.servers);
+      rows = await awEpisodes(animeId);
+    } else {
+      rows = await animeify.episodes(animeId);
+    }
+  } catch (exc) {
+    return jsonResponse({ error: errorText(exc) }, 502);
+  }
+  let title = titleParam || (isAw ? awName : "") || (isAw ? stripAwPrefix(animeId) : animeId);
+  if (isAw && isAwId(title)) title = stripAwPrefix(title);
+  const episodes = (rows || []).map((row) => ({
+    episode: row.Episode,
+    hosts: isAw ? awHosts : shapeEpisode(row).hosts,
+    status: null,
+    progress: 0,
+    on_disk: false,
+  }));
+  episodes.sort((a, b) => episodeSortKey(a.episode) - episodeSortKey(b.episode));
+  return jsonResponse({
+    anime_id: animeId,
+    title,
+    source: isAw ? "animewitcher" : "animeify",
+    episodes,
+  });
+}
+
+async function handleRelated(url) {
+  const animeId = (url.searchParams.get("id") || "").trim();
+  const title = (url.searchParams.get("title") || "").trim();
+  let relationId = (url.searchParams.get("relation_id") || "").trim();
+  if (!animeId) return jsonResponse({ error: "id is required" }, 400);
+  if (isAwId(animeId)) {
+    const seed = title || stripAwPrefix(animeId);
+    const parsed = parseTitleSeason(seed);
+    let stem = parsed.base.includes(":") ? parsed.base.split(":")[0].trim() : parsed.base;
+    stem = stem.replace(/\s+(?:Movie(?:\s+\d+)?|OVA|Specials?)\s*$/i, "").trim();
+    const normStem = normText(stem);
+    let related = [];
+    try {
+      const hits = await awSearch(stem, 20);
+      related = hits.filter(
+        (item) => item.anime_id !== animeId && normText(item.title).startsWith(normStem) && normStem
+      );
+    } catch (exc) {
+      return jsonResponse({ error: errorText(exc), related: [] }, 502);
+    }
+    return jsonResponse({ anime_id: animeId, relation_id: "", related, count: related.length });
+  }
+  if (!relationId) {
+    const found = await findAnimeRaw(animeId, title).catch(() => null);
+    if (!found) return jsonResponse({ related: [], relation_id: "", anime_id: animeId, note: "not found in the catalogue" });
+    relationId = String(found.RelationId || "").trim();
+  }
+  if (!relationId) return jsonResponse({ related: [], relation_id: "", anime_id: animeId, note: "this title has no RelationId" });
+  let rows = [];
+  try {
+    rows = await animeify.relatedAnime(relationId);
+  } catch (exc) {
+    return jsonResponse({ error: errorText(exc), related: [], relation_id: relationId }, 502);
+  }
+  const related = rows.map(shapeAnime).filter((item) => item.anime_id && item.anime_id !== animeId);
+  return jsonResponse({ anime_id: animeId, relation_id: relationId, related, count: related.length });
+}
+
+async function resolveEpisodeStream(url) {
+  const animeId = (url.searchParams.get("animeId") || "").trim();
+  const episode = (url.searchParams.get("episode") || "").trim();
+  const quality = normaliseQuality(url.searchParams.get("quality") || "fhd");
+  let title = (url.searchParams.get("title") || "").trim();
+  if (!animeId || !episode) {
+    const err = new Error("animeId and episode are required");
+    err.status = 400;
+    throw err;
+  }
+  if (isAwId(animeId)) {
+    const { info, attempts } = await resolveAwEpisode(animeId, episode, quality);
+    return { info, attempts, title };
+  }
+  let lastErr = null;
+  try {
+    const rows = await animeify.episodes(animeId);
+    const row = (rows || []).find((r) => String(r.Episode) === String(episode));
+    if (row) {
+      const { info, attempts } = await resolveAnimeifyRow(row, quality);
+      return { info, attempts, title };
+    }
+    lastErr = new Error(`episode ${episode} not found`);
+  } catch (exc) {
+    lastErr = exc;
+  }
+  if (!title) {
+    try {
+      const rows = await animeify.search(animeId[0] === "x" ? animeId.slice(1) : animeId);
+      const hit = (rows || []).find((r) => r.AnimeId === animeId);
+      if (hit) title = hit.EN_Title || "";
+    } catch (exc) {
+      /* title stays empty; AW match may still find it */
+    }
+  }
+  if (!title) title = animeId;
+  try {
+    const { info, attempts } = await resolveAwForAnimeify(title, episode, quality);
+    return { info, attempts, title };
+  } catch (exc) {
+    const err = new Error(`${errorText(lastErr)} | animewitcher fallback failed: ${errorText(exc)}`);
+    err.status = 502;
+    throw err;
+  }
+}
+
+async function handleResolve(url) {
+  try {
+    const { info, attempts, title } = await resolveEpisodeStream(url);
+    return jsonResponse({
+      host: info.host,
+      tier: info.tier || null,
+      source: info.source || null,
+      field: info.field || null,
+      url: info.host === "mega" ? null : info.url,
+      size: info.size || null,
+      title,
+      attempts,
+    });
+  } catch (exc) {
+    return jsonResponse({ error: errorText(exc) }, exc.status || 502);
+  }
+}
+
+function upstreamHeaders(info) {
+  const headers = { "User-Agent": UA };
+  const referer = info.referer || (info.host === "mega" ? "https://mega.nz/" : "https://animeify.net/");
+  headers.Referer = referer;
+  return headers;
+}
+
+function rangeStartFromHeader(rangeHeader) {
+  if (!rangeHeader) return null;
+  const match = String(rangeHeader).match(/bytes=(\d+)-/);
+  return match ? parseInt(match[1], 10) : null;
+}
+
+/** Proxy a non-Mega stream straight through with Range support. */
+async function proxyDirect(info, request) {
+  const headers = upstreamHeaders(info);
+  const range = request.headers.get("Range");
+  if (range) headers.Range = range;
+  const upstream = await timedFetch(info.url, { headers });
+  if (![200, 206].includes(upstream.status)) {
+    const body = await upstream.text().catch(() => "");
+    return jsonResponse({ error: `${info.host} returned HTTP ${upstream.status}`, detail: body.slice(0, 200) }, 502);
+  }
+  const outHeaders = withCors({
+    "Content-Type": "video/mp4",
+    "Accept-Ranges": "bytes",
+  });
+  for (const key of ["Content-Length", "Content-Range"]) {
+    const value = upstream.headers.get(key);
+    if (value) outHeaders.set(key, value);
+  }
+  return new Response(upstream.body, { status: upstream.status, headers: outHeaders });
+}
+
+/**
+ * Mega: stream-decrypt with Web Crypto AES-128-CTR, honouring HTTP Range.
+ *
+ * Mega's CTR stream is keyed from byte 0, so to serve bytes [start..end] we ask
+ * upstream for the ciphertext from the enclosing 16-byte block boundary, decrypt
+ * from that aligned offset (the counter continues from the right block index), then
+ * drop the few leading bytes and stop at `end`. Memory stays bounded by the range.
+ */
+function parseRangeHeader(rangeHeader) {
+  if (!rangeHeader) return null;
+  const match = String(rangeHeader).match(/bytes=(\d*)-(\d*)/);
+  if (!match) return null;
+  const start = match[1] === "" ? null : parseInt(match[1], 10);
+  const end = match[2] === "" ? null : parseInt(match[2], 10);
+  return { start, end };
+}
+
+async function proxyMega(info, request) {
+  const range = parseRangeHeader(request.headers.get("Range"));
+  const knownTotal = info.size ? Number(info.size) : null;
+  let reqStart = 0;
+  let reqEnd = null;
+  if (range) {
+    if (range.start === null && range.end !== null && knownTotal) {
+      reqStart = Math.max(0, knownTotal - range.end);
+    } else {
+      reqStart = range.start || 0;
+    }
+    if (range.end !== null && range.start !== null) reqEnd = range.end;
+  }
+  const alignedStart = Math.floor(reqStart / 16) * 16;
+  const upstreamHeadersIn = upstreamHeaders(info);
+  upstreamHeadersIn.Range = `bytes=${alignedStart}-${reqEnd !== null ? reqEnd : ""}`;
+  const upstream = await timedFetch(info.url, { headers: upstreamHeadersIn });
+  if (![200, 206].includes(upstream.status) || !upstream.body) {
+    const detail = await upstream.text().catch(() => "");
+    return jsonResponse({ error: `mega returned HTTP ${upstream.status}`, detail: detail.slice(0, 200) }, 502);
+  }
+  const honored = upstream.status === 206;
+  const skip = honored ? reqStart - alignedStart : reqStart;
+  let total = knownTotal;
+  const crTotal = parseContentRangeTotal(upstream.headers.get("Content-Range"));
+  if (crTotal !== null) total = crTotal;
+  if (total === null) {
+    const len = upstream.headers.get("Content-Length");
+    // Only when the host ignored Range does Content-Length cover the whole file.
+    if (!honored && len && /^\d+$/.test(len)) total = parseInt(len, 10);
+  }
+  const rangeEnd = reqEnd !== null ? reqEnd : total !== null ? total - 1 : null;
+  const wantedLength = rangeEnd !== null ? Math.max(0, rangeEnd - reqStart + 1) : null;
+
+  const reader = upstream.body.getReader();
+  let upstreamRead = 0;
+  let skipped = 0;
+  let emitted = 0;
+  let cipherOffsetBase = honored ? alignedStart : 0;
+
+  const stream = new ReadableStream({
+    async pull(controller) {
+      try {
+        while (true) {
+          if (wantedLength !== null && emitted >= wantedLength) {
+            reader.cancel().catch(() => undefined);
+            controller.close();
+            return;
+          }
+          const { value, done } = await reader.read();
+          if (done) {
+            controller.close();
+            return;
+          }
+          if (!value || value.length === 0) continue;
+          const plain = await aesCtrDecrypt(info.aesKey, info.nonce, value, cipherOffsetBase + upstreamRead);
+          upstreamRead += value.length;
+          let chunk = plain;
+          if (skipped < skip) {
+            const drop = Math.min(skip - skipped, chunk.length);
+            skipped += drop;
+            chunk = chunk.subarray(drop);
+          }
+          if (wantedLength !== null) {
+            const room = wantedLength - emitted;
+            if (chunk.length > room) chunk = chunk.subarray(0, room);
+          }
+          if (chunk.length > 0) {
+            emitted += chunk.length;
+            controller.enqueue(chunk);
+            return;
+          }
+        }
+      } catch (exc) {
+        controller.error(exc);
+      }
+    },
+    cancel() {
+      reader.cancel().catch(() => undefined);
+    },
+  });
+
+  const outHeaders = withCors({
+    "Content-Type": "video/mp4",
+    "Accept-Ranges": "bytes",
+  });
+  if (total !== null && rangeEnd !== null) {
+    outHeaders.set("Content-Length", String(Math.max(0, rangeEnd - reqStart + 1)));
+    // Content-Range belongs to partial responses only.
+    if (range) outHeaders.set("Content-Range", `bytes ${reqStart}-${rangeEnd}/${total}`);
+  }
+  return new Response(stream, { status: range ? 206 : 200, headers: outHeaders });
+}
+
+async function handleWatch(url, request, ctx) {
+  let resolved;
+  try {
+    resolved = await resolveEpisodeStream(url);
+  } catch (exc) {
+    return jsonResponse({ error: errorText(exc) }, exc.status || 502);
+  }
+  const { info } = resolved;
+  try {
+    if (info.host === "mega") return await proxyMega(info, request);
+    return await proxyDirect(info, request);
+  } catch (exc) {
+    return jsonResponse({ error: `${info.host} proxy failed: ${errorText(exc)}` }, 502);
+  }
+}
+
+// -------------------------------------------------------------------- router
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/\/+$/, "") || "/";
+
+    if (request.method === "OPTIONS") return corsPreflight();
+
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return jsonResponse({ error: "method not allowed" }, 405);
+    }
+
+    try {
+      if (path === "/healthz" || path === "/") return await handleHealthz();
+      if (path === "/api/home") return await handleHome();
+      if (path === "/api/search") return await handleSearch(url);
+      if (path === "/api/anime") return await handleAnime(url);
+      if (path === "/api/related") return await handleRelated(url);
+      if (path === "/api/trailer") {
+        const animeId = (url.searchParams.get("id") || "").trim();
+        const title = (url.searchParams.get("title") || "").trim();
+        if (!animeId) return jsonResponse({ error: "id is required" }, 400);
+        return jsonResponse(await resolveTrailer(animeId, title));
+      }
+      if (path === "/api/resolve") return await handleResolve(url);
+      if (path === "/api/watch") return await handleWatch(url, request, ctx);
+      return jsonResponse({ error: "not found", path }, 404);
+    } catch (exc) {
+      return jsonResponse({ error: errorText(exc) }, 500);
+    }
+  },
+};
+
+// Named exports for the Node test harness (tree-shaken away by Wrangler).
+export {
+  aesCtrDecrypt,
+  counterBlock,
+  matchesGenre,
+  matchesYear,
+  shapeAnime,
+  shapeEpisode,
+  unpackMegaKey,
+  extractYoutubeId,
+  trailerPayload,
+  normText,
+  parseTitleSeason,
+  scoreCandidate,
+  normaliseYear,
+  normaliseQuality,
+  parseEpisodeToken,
+  withCors,
+  jsonResponse,
+  corsPreflight,
+  resolveGoogleDrive,
+  resolveMediafire,
+  resolvePixeldrain,
+  resolveOkru,
+  resolveMega,
+  shapeAwHit,
+  decodeFirestoreDoc,
+  hostFlagsFromMap,
+  rangeStartFromHeader,
+};
