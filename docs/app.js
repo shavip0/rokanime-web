@@ -3,11 +3,14 @@
 const state = {
   favorites: new Set(),
   favoriteItems: [],
+  recentSearches: [],
   current: null,
   episodesCache: {},
   quality: "fhd",
   watch: {},
   player: null,
+  searchSeq: 0,
+  searchTimer: null,
   workerUrl: "",
   settingsOpen: false,
 };
@@ -15,6 +18,7 @@ const state = {
 const QUALITY_KEY = "rokanime.quality";
 const WATCH_KEY = "rokanime.watch.v1";
 const FAVORITES_KEY = "rokanime.favorites.v1";
+const RECENT_SEARCHES_KEY = "rokanime.recentSearches.v1";
 const WORKER_KEY = "rokanime.worker.v1";
 const WATCH_MIN_RESUME = 5;
 const WATCH_DONE_PERCENT = 90;
@@ -848,14 +852,77 @@ function showWorkerNeeded() {
 
 /* ----------------------------------------------------------------- search */
 
-async function runSearch(query, genre, year) {
-  const q = query !== undefined ? query : $("search-input").value.trim();
+function loadRecentSearches() {
+  try {
+    const raw = localStorage.getItem(RECENT_SEARCHES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    state.recentSearches = Array.isArray(parsed) ? parsed.filter((s) => typeof s === "string" && s.trim()).slice(0, 8) : [];
+  } catch (error) {
+    state.recentSearches = [];
+  }
+}
+
+function saveRecentSearch(term) {
+  const clean = String(term || "").trim();
+  if (clean.length < 2) return;
+  state.recentSearches = [clean, ...state.recentSearches.filter((item) => item.toLowerCase() !== clean.toLowerCase())].slice(0, 8);
+  try {
+    localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(state.recentSearches));
+  } catch (error) {
+    /* ignore storage quota */
+  }
+  renderRecentSearches();
+}
+
+function clearRecentSearches() {
+  state.recentSearches = [];
+  try {
+    localStorage.removeItem(RECENT_SEARCHES_KEY);
+  } catch (error) {
+    /* ignore */
+  }
+  renderRecentSearches();
+}
+
+function renderRecentSearches() {
+  const wrap = $("recent-searches");
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  if (!state.recentSearches.length) {
+    wrap.classList.add("hidden");
+    return;
+  }
+  state.recentSearches.forEach((term) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "recent-chip";
+    btn.textContent = term;
+    btn.addEventListener("click", () => {
+      $("search-input").value = term;
+      runSearch(term, undefined, undefined, { saveHistory: true });
+    });
+    wrap.appendChild(btn);
+  });
+  const clearBtn = document.createElement("button");
+  clearBtn.type = "button";
+  clearBtn.className = "recent-clear";
+  clearBtn.textContent = "مسح السجل";
+  clearBtn.addEventListener("click", clearRecentSearches);
+  wrap.appendChild(clearBtn);
+  wrap.classList.remove("hidden");
+}
+
+async function runSearch(query, genre, year, options = {}) {
+  const q = (query !== undefined ? query : $("search-input").value).trim();
   const g = genre !== undefined ? genre : ($("filter-genre") ? $("filter-genre").value : "");
   const y = year !== undefined ? year : ($("filter-year") ? $("filter-year").value : "");
   const section = $("search-section");
   const grid = $("search-grid");
+  const hint = $("search-hint");
   if (!q && !g && !y) {
+    state.searchSeq += 1;
     section.classList.add("hidden");
+    if (hint) hint.classList.add("hidden");
     grid.innerHTML = "";
     return;
   }
@@ -864,11 +931,23 @@ async function runSearch(query, genre, year) {
     openSettings(true);
     return;
   }
+  if (options.saveHistory && q) saveRecentSearch(q);
+  const seq = ++state.searchSeq;
   section.classList.remove("hidden");
+  if (hint) hint.classList.add("hidden");
   grid.innerHTML = `<p class="empty">جارٍ البحث…</p>`;
   try {
     const data = await api("/api/search", { q, genre: g, year: y });
+    if (seq !== state.searchSeq) return;
     grid.innerHTML = "";
+    if (hint) {
+      if (data.effective_query && data.effective_query !== q && data.results.length) {
+        hint.textContent = `نتائج ذكية لـ «${data.effective_query}»`;
+        hint.classList.remove("hidden");
+      } else {
+        hint.classList.add("hidden");
+      }
+    }
     if (!data.results.length) {
       const label = [q, g, y].filter(Boolean).join(" · ");
       grid.innerHTML = `<p class="empty">لا نتائج لـ «${escapeHtml(label)}».</p>`;
@@ -876,6 +955,7 @@ async function runSearch(query, genre, year) {
     }
     data.results.forEach((item) => grid.appendChild(animeCard(item)));
   } catch (error) {
+    if (seq !== state.searchSeq) return;
     grid.innerHTML = `<p class="empty">فشل البحث: ${escapeHtml(error.message)}</p>`;
   }
 }
@@ -1003,7 +1083,20 @@ async function testWorker(value) {
 function wire() {
   $("search-form").addEventListener("submit", (event) => {
     event.preventDefault();
-    runSearch();
+    if (state.searchTimer) clearTimeout(state.searchTimer);
+    runSearch(undefined, undefined, undefined, { saveHistory: true });
+  });
+  $("search-input").addEventListener("input", () => {
+    if (state.searchTimer) clearTimeout(state.searchTimer);
+    const val = $("search-input").value.trim();
+    if (!val && !$("filter-genre")?.value && !$("filter-year")?.value) {
+      runSearch("");
+      return;
+    }
+    if (val.length < 2 && !$("filter-genre")?.value && !$("filter-year")?.value) return;
+    state.searchTimer = setTimeout(() => {
+      runSearch(undefined, undefined, undefined, { saveHistory: false });
+    }, 320);
   });
   ["filter-genre", "filter-year"].forEach((id) => {
     const el = $(id);
@@ -1083,10 +1176,12 @@ fillFilters();
 loadQuality();
 loadWatch();
 loadFavorites();
+loadRecentSearches();
 loadWorkerUrl();
 wire();
 wirePlayer();
 renderFavorites();
+renderRecentSearches();
 renderContinueWatching();
 setQuality(state.quality, true);
 loadHome();

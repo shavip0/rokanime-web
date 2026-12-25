@@ -1210,6 +1210,127 @@ async function handleHome() {
   return jsonResponse({ new_episodes: newEpisodes, new_anime: newAnime, errors });
 }
 
+const ARABIC_ANIME_ALIASES = {
+  "ون بيس": "One Piece",
+  "ناروتو": "Naruto",
+  "ناروتو شيبودن": "Naruto Shippuden",
+  "هجوم العمالقه": "Shingeki no Kyojin",
+  "الععمالقه": "Shingeki no Kyojin",
+  "جوجوتسو": "Jujutsu Kaisen",
+  "جوجوتسو كايسن": "Jujutsu Kaisen",
+  "قاتل الشياطين": "Kimetsu no Yaiba",
+  "كيميتسو": "Kimetsu no Yaiba",
+  "بليتش": "Bleach",
+  "دراغون بول": "Dragon Ball",
+  "دراجون بول": "Dragon Ball",
+  "هنتر": "Hunter x Hunter",
+  "القناص": "Hunter x Hunter",
+  "مذكره الموت": "Death Note",
+  "ديث نوت": "Death Note",
+  "سولو ليفلينج": "Solo Leveling",
+  "سولو": "Solo Leveling",
+  "ون بنش مان": "One Punch Man",
+  "اكاديميه بطلي": "Boku no Hero Academia",
+  "ماي هيرو": "My Hero Academia",
+  "بلاك كلوفر": "Black Clover",
+  "فيري تيل": "Fairy Tail",
+  "المحقق كونان": "Detective Conan",
+  "كونان": "Detective Conan",
+  "هايكيو": "Haikyuu",
+  "رجل المنشار": "Chainsaw Man",
+  "سباي اكس فاميلي": "Spy x Family",
+  "بلو لوك": "Blue Lock",
+  "فينلاند ساغا": "Vinland Saga",
+  "فريرين": "Sousou no Frieren",
+  "داندادان": "Dandadan",
+  "دان دا دان": "Dandadan",
+  "طوكيو غول": "Tokyo Ghoul",
+  "طوكيو ريفنجرز": "Tokyo Revengers",
+  "كود غياس": "Code Geass",
+  "فل ميتال": "Fullmetal Alchemist",
+  "ستينز جيت": "Steins Gate",
+  "ري زيرو": "Re:Zero",
+  "موشوكو تينسي": "Mushoku Tensei",
+  "اوفرلورد": "Overlord",
+  "سورد ارت": "Sword Art Online",
+  "كاجويا": "Kaguya-sama",
+  "بوكيمون": "Pokemon",
+  "يوغي": "Yu-Gi-Oh",
+  "كابتن ماجد": "Captain Tsubasa",
+  "سلام دانك": "Slam Dunk",
+};
+
+function normArabic(text) {
+  return String(text || "")
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function hasArabic(text) {
+  return /[\u0600-\u06ff]/.test(String(text || ""));
+}
+
+function diceSimilarity(a, b) {
+  const s1 = normSearchTitle(a).replace(/\s+/g, "");
+  const s2 = normSearchTitle(b).replace(/\s+/g, "");
+  if (!s1 || !s2) return 0;
+  if (s1 === s2) return 1;
+  if (s1.length < 2 || s2.length < 2) return 0;
+  const bigrams = new Map();
+  for (let i = 0; i < s1.length - 1; i += 1) {
+    const bg = s1.slice(i, i + 2);
+    bigrams.set(bg, (bigrams.get(bg) || 0) + 1);
+  }
+  let hits = 0;
+  for (let i = 0; i < s2.length - 1; i += 1) {
+    const bg = s2.slice(i, i + 2);
+    const cnt = bigrams.get(bg) || 0;
+    if (cnt > 0) {
+      bigrams.set(bg, cnt - 1);
+      hits += 1;
+    }
+  }
+  return (2 * hits) / (s1.length - 1 + s2.length - 1);
+}
+
+function scoreSearchResult(item, queryVariants) {
+  const titleNorm = normSearchTitle(item.title);
+  let best = 0;
+  for (const variant of queryVariants) {
+    const qNorm = normSearchTitle(variant);
+    if (!qNorm || !titleNorm) continue;
+    let s = 0;
+    if (titleNorm === qNorm) s = 100;
+    else if (titleNorm.startsWith(qNorm)) s = 65;
+    else if (titleNorm.includes(qNorm)) s = 45;
+    else {
+      const qTokens = qNorm.split(" ").filter(Boolean);
+      const tTokens = new Set(titleNorm.split(" ").filter(Boolean));
+      const matched = qTokens.filter((t) => tTokens.has(t)).length;
+      const tokenScore = qTokens.length ? (matched / qTokens.length) * 30 : 0;
+      const fuzzyScore = diceSimilarity(titleNorm, qNorm) * 35;
+      s = Math.max(tokenScore, fuzzyScore);
+    }
+    if (s > best) best = s;
+  }
+  const typeText = String(item.type || "").toUpperCase();
+  if (typeText.includes("TV")) best += 8;
+  const malScore = parseFloat(item.score);
+  if (!Number.isNaN(malScore) && malScore > 0) best += Math.min(malScore, 10) * 0.3;
+  return best;
+}
+
+async function resolveJikanTitle(query) {
+  const data = await jikanGet(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(query)}&limit=3`);
+  if (!Array.isArray(data) || !data.length) return "";
+  const first = data[0] || {};
+  return String(first.title_english || first.title || "").trim();
+}
+
 async function handleSearch(url) {
   const query = (url.searchParams.get("q") || "").trim();
   const genre = (url.searchParams.get("genre") || "").trim();
@@ -1235,16 +1356,46 @@ async function handleSearch(url) {
       results.push(item);
     }
   };
-  if (query) {
+  const runProviders = async (q) => {
     try {
-      addItems((await animeify.search(query)).map(shapeAnime), true);
+      addItems((await animeify.search(q)).map(shapeAnime), true);
     } catch (exc) {
       animeifyError = errorText(exc);
     }
     try {
-      addItems(await awSearch(query, 25, genre, year), true);
+      addItems(await awSearch(q, 25, genre, year), true);
     } catch (exc) {
       awError = errorText(exc);
+    }
+  };
+
+  let effectiveQuery = query;
+  const queryVariants = query ? [query] : [];
+  if (query) {
+    const arKey = normArabic(query);
+    const alias = ARABIC_ANIME_ALIASES[arKey];
+    if (alias) {
+      effectiveQuery = alias;
+      queryVariants.push(alias);
+    }
+    await runProviders(effectiveQuery);
+    if (!results.length && !hasArabic(effectiveQuery)) {
+      const tokens = normSearchTitle(effectiveQuery).split(" ").filter((t) => t.length >= 4);
+      if (tokens.length > 1) {
+        const longest = [...tokens].sort((a, b) => b.length - a.length)[0];
+        await runProviders(longest);
+      }
+    }
+    if (!results.length) {
+      const jikanTitle = await resolveJikanTitle(effectiveQuery);
+      if (jikanTitle && normSearchTitle(jikanTitle) !== normSearchTitle(effectiveQuery)) {
+        effectiveQuery = jikanTitle;
+        queryVariants.push(jikanTitle);
+        await runProviders(jikanTitle);
+      }
+    }
+    if (results.length > 1) {
+      results.sort((a, b) => scoreSearchResult(b, queryVariants) - scoreSearchResult(a, queryVariants));
     }
   } else {
     try {
@@ -1263,6 +1414,7 @@ async function handleSearch(url) {
     return jsonResponse({ results: [], error: animeifyError, query, genre, year }, 502);
   }
   const payload = { results: limited, query, genre, year, count: limited.length };
+  if (effectiveQuery && effectiveQuery !== query) payload.effective_query = effectiveQuery;
   if (animeifyError) payload.animeify_error = animeifyError;
   if (awError) payload.animewitcher_error = awError;
   return jsonResponse(payload);

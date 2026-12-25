@@ -900,6 +900,37 @@ button.small.danger {
 .player-ep-btn.watched:not(.active) {
   opacity: 0.72;
 }
+.recent-searches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.recent-chip {
+  border: 1px solid var(--line);
+  background: var(--panel-2, #161b22);
+  color: var(--ink, #e6edf3);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.recent-chip:hover {
+  border-color: var(--accent, #58a6ff);
+}
+.recent-clear {
+  background: transparent;
+  border: 0;
+  color: var(--muted, #8b949e);
+  font-size: 0.75rem;
+  cursor: pointer;
+  padding: 2px 6px;
+}
+.search-hint {
+  margin: -4px 0 10px;
+  font-size: 0.84rem;
+}
 .player-stage video {
   position: absolute;
   inset: 0;
