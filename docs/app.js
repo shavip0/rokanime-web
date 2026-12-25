@@ -1136,7 +1136,38 @@ async function testWorker(value) {
 
 /* ------------------------------------------------------------------- wire */
 
+function goHome() {
+  if (state.player) closePlayer();
+  closeTrailer();
+  $("modal")?.classList.add("hidden");
+  state.current = null;
+  openSettings(false);
+  const searchSection = $("search-section");
+  if (searchSection && !searchSection.classList.contains("hidden")) {
+    searchSection.classList.add("hidden");
+    if ($("search-input")) $("search-input").value = "";
+    if ($("filter-genre")) $("filter-genre").value = "";
+    if ($("filter-year")) $("filter-year").value = "";
+    if ($("search-hint")) $("search-hint").classList.add("hidden");
+    if ($("search-grid")) $("search-grid").innerHTML = "";
+  }
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
 function wire() {
+  const brand = document.querySelector(".brand");
+  if (brand) {
+    brand.setAttribute("role", "button");
+    brand.setAttribute("tabindex", "0");
+    brand.setAttribute("title", "العودة للرئيسية");
+    brand.addEventListener("click", goHome);
+    brand.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        goHome();
+      }
+    });
+  }
   $("search-form").addEventListener("submit", (event) => {
     event.preventDefault();
     if (state.searchTimer) clearTimeout(state.searchTimer);
