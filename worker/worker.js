@@ -177,8 +177,35 @@ const animeify = {
 // -------------------------------------------------------- Anime Witcher client
 
 const AW_PREFIX = "aw:";
-const AW_HOST_PRIORITY = ["PD", "GD", "MF", "MF2", "MG"];
+const AW_HOST_PRIORITY = ["PD", "GD", "MF", "MF2", "MG", "OK"];
 const AW_QUALITY_ORDER = { fhd: ["fhd", "hd", "sd"], hd: ["hd", "sd", "fhd"], sd: ["sd", "hd", "fhd"] };
+
+function asciiDigits(value) {
+  return String(value ?? "")
+    .replace(/[\u0660-\u0669]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[\u06f0-\u06f9]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
+}
+
+function canonicalAwHostName(rawName, link) {
+  const upper = String(rawName || "").trim().toUpperCase();
+  const lower = String(link || "").trim().toLowerCase();
+  if (upper === "PD" || upper === "PD2" || upper === "PIXELDRAIN" || lower.includes("pixeldrain.com/")) return "PD";
+  if (upper === "GD" || upper === "GD2" || upper === "GDRIVE" || upper === "GOOGLE DRIVE" || upper === "DRIVE" || lower.includes("drive.google.com/")) return "GD";
+  if (upper === "MF" || upper === "MF2" || upper === "MEDIAFIRE" || lower.includes("mediafire.com/")) return upper === "MF2" ? "MF2" : "MF";
+  if (upper === "MG" || upper === "MEGA" || lower.includes("mega.nz/") || lower.includes("mega.co.nz/")) return "MG";
+  if (upper === "OK" || upper === "OKRU" || upper === "OK.RU" || lower.includes("ok.ru/")) return "OK";
+  return upper;
+}
+
+function episodeMatches(a, b) {
+  const sa = asciiDigits(a).trim();
+  const sb = asciiDigits(b).trim();
+  if (!sa || !sb) return false;
+  if (sa === sb) return true;
+  const na = parseFloat(sa);
+  const nb = parseFloat(sb);
+  return !Number.isNaN(na) && !Number.isNaN(nb) && na === nb;
+}
 
 const GENRE_AR_MAP = {
   action: ["اكشن"], adventure: ["مغامرات", "مغامرة"], comedy: ["كوميدي"], drama: ["دراما"],
@@ -496,14 +523,13 @@ async function awEpisodes(animeId) {
 }
 
 async function findAwEpisodeDocId(docId, episode) {
-  const target = String(episode).trim();
+  const target = asciiDigits(episode).trim();
   const targetNorm = parseEpisodeToken(target);
   const rows = await awEpisodes(docId).catch(() => []);
   for (const row of rows) {
-    if (row.doc_id === target || String(row.Episode) === target || String(row.Episode) === targetNorm) {
+    if (row.doc_id === target || episodeMatches(row.Episode, target) || episodeMatches(row.Episode, targetNorm)) {
       return row.doc_id;
     }
-    if (parseFloat(row.Episode) === parseFloat(targetNorm)) return row.doc_id;
   }
   const match = target.match(/^(\d+)(?:\.(\d+))?$/);
   if (match) {
@@ -518,7 +544,7 @@ async function awEpisodeServers(animeId, episode) {
   const docId = stripAwPrefix(animeId).trim();
   const epDocId = await findAwEpisodeDocId(docId, episode);
   const path = `anime_list/${enc(docId)}/episodes/${enc(epDocId)}/servers2/all_servers`;
-  const doc = await firestoreGet(path).catch(() => null);
+  const doc = await firestoreGet(path);
   if (!doc) return [];
   const servers = decodeFirestoreDoc(doc).servers || [];
   return servers.filter((entry) => entry && typeof entry === "object" && String(entry.link || "").trim());
@@ -840,11 +866,9 @@ function scoreCandidate(targetTitle, hit) {
   return best;
 }
 
-async function findAwMatch(title) {
+async function findAwMatches(title, limit = 3) {
   const key = normText(title);
-  if (!key) return null;
-  const cached = awMatchCache.get(key);
-  if (cached && Date.now() - cached.at < AW_MATCH_TTL_MS) return cached.docId;
+  if (!key) return [];
   const parsed = parseTitleSeason(title);
   const queries = [String(title).trim()];
   if (parsed.base && normText(parsed.base) !== key) queries.push(parsed.base);
@@ -863,30 +887,34 @@ async function findAwMatch(title) {
       const docId = String(hit.objectID || hit.name || "").trim();
       if (!docId || seen.has(docId)) continue;
       seen.add(docId);
-      candidates.push({ docId, hit });
+      candidates.push({ docId, score: scoreCandidate(title, hit) });
     }
-    if (candidates.some((c) => scoreCandidate(title, c.hit) >= 92)) break;
+    if (candidates.some((c) => c.score >= 92)) break;
   }
-  let bestId = null;
-  let bestScore = 0;
-  for (const c of candidates) {
-    const score = scoreCandidate(title, c.hit);
-    if (score > bestScore) {
-      bestId = c.docId;
-      bestScore = score;
-    }
-  }
-  if (bestScore < 70 || !bestId) return null;
-  awMatchCache.set(key, { docId: bestId, at: Date.now() });
-  return bestId;
+  const ranked = candidates
+    .filter((c) => c.score >= 70)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((c) => c.docId);
+  if (ranked.length) awMatchCache.set(key, { docId: ranked[0], at: Date.now() });
+  return ranked;
+}
+
+async function findAwMatch(title) {
+  const key = normText(title);
+  if (!key) return null;
+  const cached = awMatchCache.get(key);
+  if (cached && Date.now() - cached.at < AW_MATCH_TTL_MS) return cached.docId;
+  const matches = await findAwMatches(title, 1);
+  return matches[0] || null;
 }
 
 // ------------------------------------------------------ episode resolution
 
 const ANIMEIFY_QUALITY_ORDER = {
   fhd: ["GDFhdQ", "FRFhdQ", "GDLink", "FRLink", "MALink", "FRLowQ", "OKLink"],
-  hd: ["GDLink", "FRLink", "MALink", "FRLowQ", "OKLink"],
-  sd: ["FRLowQ", "GDLink", "FRLink", "MALink", "OKLink"],
+  hd: ["GDLink", "FRLink", "MALink", "FRLowQ", "OKLink", "GDFhdQ", "FRFhdQ"],
+  sd: ["FRLowQ", "GDLink", "FRLink", "MALink", "OKLink", "GDFhdQ", "FRFhdQ"],
 };
 const ANIMEIFY_FIELD_TIER = {
   GDFhdQ: "fhd", FRFhdQ: "fhd", GDLink: "hd", FRLink: "hd", MALink: "hd", FRLowQ: "sd", OKLink: "hd",
@@ -950,25 +978,28 @@ function extractMegaSpec(link) {
 }
 
 async function resolveAwServerEntry(entry) {
-  const name = String(entry.name || "").trim().toUpperCase();
   const link = String(entry.link || "").trim();
   if (!link) throw new Error("empty server link");
-  const lower = link.toLowerCase();
-  if (name === "PD" || lower.includes("pixeldrain.com/")) return resolvePixeldrain(link);
-  if (name === "GD" || lower.includes("drive.google.com/")) {
+  const name = canonicalAwHostName(entry.name, link);
+  if (name === "PD") return resolvePixeldrain(link);
+  if (name === "GD") {
     const id = extractDriveId(link);
     if (!id) throw new Error("drive link missing file id");
     return resolveGoogleDrive(id);
   }
-  if (name === "MF" || name === "MF2" || lower.includes("mediafire.com/")) {
+  if (name === "MF" || name === "MF2") {
     const code = extractMediafireCode(link);
     if (!code) throw new Error("mediafire link missing code");
     return resolveMediafire(code);
   }
-  if (name === "MG" || lower.includes("mega.nz/") || lower.includes("mega.co.nz/")) {
+  if (name === "MG") {
     const spec = extractMegaSpec(link);
     if (!spec) throw new Error("mega link missing handle/key");
     return resolveMega(spec);
+  }
+  if (name === "OK") {
+    const mid = link.match(/ok\.ru\/(?:videoembed|video)\/(\d+)/i)?.[1] || link;
+    return resolveOkru(mid);
   }
   throw new Error(`unsupported host ${name || "unknown"}`);
 }
@@ -981,12 +1012,13 @@ async function resolveAwEpisode(animeId, episode, quality) {
   const supported = [];
   for (const entry of servers) {
     if (entry.visible === false) continue;
-    const name = String(entry.name || "").trim().toUpperCase();
+    const link = String(entry.link || "").trim();
+    const name = canonicalAwHostName(entry.name, link);
     if (!AW_HOST_PRIORITY.includes(name)) continue;
     supported.push({ tier: normaliseServerTier(entry.quality), rank: AW_HOST_PRIORITY.indexOf(name), name, entry });
   }
   if (!supported.length) {
-    throw new Error(`animewitcher has no supported hosts (PD/GD/MF/MG) for ${docId} ep ${episode}`);
+    throw new Error(`animewitcher has no supported hosts (PD/GD/MF/MG/OK) for ${docId} ep ${episode}`);
   }
   const tierOrder = AW_QUALITY_ORDER[q] || AW_QUALITY_ORDER.fhd;
   supported.sort((a, b) => {
@@ -1018,9 +1050,17 @@ async function resolveAwEpisode(animeId, episode, quality) {
 }
 
 async function resolveAwForAnimeify(title, episode, quality) {
-  const docId = await findAwMatch(title);
-  if (!docId) throw new Error(`animewitcher no matching title found for ${JSON.stringify(title)}`);
-  return resolveAwEpisode(docId, episode, quality);
+  const docIds = await findAwMatches(title, 3);
+  if (!docIds.length) throw new Error(`animewitcher no matching title found for ${JSON.stringify(title)}`);
+  let lastErr = null;
+  for (const docId of docIds) {
+    try {
+      return await resolveAwEpisode(docId, episode, quality);
+    } catch (exc) {
+      lastErr = exc;
+    }
+  }
+  throw lastErr || new Error(`animewitcher failed for ${JSON.stringify(title)}`);
 }
 
 // -------------------------------------------------------------- trailers
@@ -1667,7 +1707,7 @@ async function handleRelated(url) {
 
 async function resolveEpisodeStream(url) {
   const animeId = (url.searchParams.get("animeId") || "").trim();
-  const episode = (url.searchParams.get("episode") || "").trim();
+  const episode = asciiDigits(url.searchParams.get("episode") || "").trim();
   const quality = normaliseQuality(url.searchParams.get("quality") || "fhd");
   let title = (url.searchParams.get("title") || "").trim();
   if (!animeId || !episode) {
@@ -1676,13 +1716,49 @@ async function resolveEpisodeStream(url) {
     throw err;
   }
   if (isAwId(animeId)) {
-    const { info, attempts } = await resolveAwEpisode(animeId, episode, quality);
-    return { info, attempts, title };
+    let awErr = null;
+    try {
+      const { info, attempts } = await resolveAwEpisode(animeId, episode, quality);
+      return { info, attempts, title };
+    } catch (exc) {
+      awErr = exc;
+    }
+    const queryTitle = (title || stripAwPrefix(animeId)).trim();
+    if (queryTitle) {
+      try {
+        const hits = await animeify.search(queryTitle);
+        const normQ = normText(queryTitle);
+        const ranked = (hits || [])
+          .filter((r) => r && r.AnimeId)
+          .sort((a, b) => {
+            const ae = normText(a.EN_Title) === normQ ? 1 : 0;
+            const be = normText(b.EN_Title) === normQ ? 1 : 0;
+            return be - ae;
+          })
+          .slice(0, 3);
+        for (const hit of ranked) {
+          const rows = await animeify.episodes(hit.AnimeId).catch(() => []);
+          const row = (rows || []).find((r) => episodeMatches(r.Episode, episode));
+          if (!row) continue;
+          try {
+            const { info, attempts } = await resolveAnimeifyRow(row, quality);
+            return { info, attempts, title: hit.EN_Title || queryTitle };
+          } catch (exc) {
+            /* try next candidate */
+          }
+        }
+      } catch (exc) {
+        /* keep original awErr */
+      }
+    }
+    const err = awErr instanceof Error ? awErr : new Error(errorText(awErr));
+    if (!err.status) err.status = 502;
+    throw err;
   }
   let lastErr = null;
   try {
     const rows = await animeify.episodes(animeId);
-    const row = (rows || []).find((r) => String(r.Episode) === String(episode));
+    const row = (rows || []).find((r) => episodeMatches(r.Episode, episode));
     if (row) {
       const { info, attempts } = await resolveAnimeifyRow(row, quality);
       return { info, attempts, title };

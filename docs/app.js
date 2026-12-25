@@ -714,7 +714,33 @@ function persistPlayer(useEnded) {
   paintEpisodeWatch(findEpisodeCard(episode), episode);
 }
 
+let playerWakeLock = null;
+
+async function acquireWakeLock() {
+  try {
+    if (typeof navigator === "undefined" || !navigator.wakeLock || typeof navigator.wakeLock.request !== "function") return;
+    if (playerWakeLock && !playerWakeLock.released) return;
+    playerWakeLock = await navigator.wakeLock.request("screen");
+    playerWakeLock.addEventListener?.("release", () => {
+      playerWakeLock = null;
+    });
+  } catch (error) {
+    playerWakeLock = null;
+  }
+}
+
+function releaseWakeLock() {
+  if (!playerWakeLock) return;
+  try {
+    playerWakeLock.release?.().catch(() => undefined);
+  } catch (error) {
+    /* ignore */
+  }
+  playerWakeLock = null;
+}
+
 function closePlayer() {
+  releaseWakeLock();
   if (state.player) persistPlayer(false);
   const video = $("player-video");
   if (video) {
@@ -759,10 +785,15 @@ function wirePlayer() {
     if (Date.now() - state.player.lastSaved < WATCH_SAVE_EVERY_MS) return;
     persistPlayer(false);
   }, 2000);
+  video.addEventListener("play", () => {
+    if (state.player) acquireWakeLock();
+  });
   video.addEventListener("pause", () => {
+    releaseWakeLock();
     if (state.player) persistPlayer(false);
   });
   video.addEventListener("ended", () => {
+    releaseWakeLock();
     if (state.player) persistPlayer(true);
   });
   $("player-next")?.addEventListener("click", () => {
@@ -808,10 +839,15 @@ function wirePlayer() {
     if (event.target === $("player")) closePlayer();
   });
   window.addEventListener("beforeunload", () => {
+    releaseWakeLock();
     if (state.player) persistPlayer(false);
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden" && state.player) persistPlayer(false);
+    if (document.visibilityState === "hidden") {
+      if (state.player) persistPlayer(false);
+    } else if (state.player && !video.paused && !video.ended) {
+      acquireWakeLock();
+    }
   });
 }
 
