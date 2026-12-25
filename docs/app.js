@@ -293,6 +293,7 @@ function animeCard(item) {
         ${item.aired ? `<span>${escapeHtml(String(item.aired))}</span>` : ""}
       </div>
       ${genresText ? `<div class="meta genres">${escapeHtml(genresText)}</div>` : ""}
+      ${item.reason ? `<div class="reason-pill" title="${escapeHtml(item.reason)}">${escapeHtml(item.reason)}</div>` : ""}
     </div>`;
   card.querySelector(".poster").addEventListener("click", () => openAnime(item));
   card.querySelector(".title").addEventListener("click", () => openAnime(item));
@@ -817,6 +818,61 @@ function episodeCard(episode) {
 
 /* ------------------------------------------------------------------- home */
 
+async function loadRecommendations() {
+  const section = $("recommend-section");
+  const grid = $("recommend-grid");
+  if (!section || !grid || !workerBase()) return;
+  const watchSorted = Object.values(state.watch).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const seedTitles = [];
+  const seenSeeds = new Set();
+  const excludeIds = new Set();
+  const excludeTitles = new Set();
+  for (const w of watchSorted) {
+    if (w.animeId) excludeIds.add(String(w.animeId));
+    if (w.title) {
+      excludeTitles.add(String(w.title));
+      const key = String(w.title).toLowerCase().trim();
+      if (!seenSeeds.has(key) && seedTitles.length < 2) {
+        seenSeeds.add(key);
+        seedTitles.push(w.title);
+      }
+    }
+  }
+  for (const fav of state.favoriteItems) {
+    if (fav.anime_id) excludeIds.add(String(fav.anime_id));
+    if (fav.title) {
+      excludeTitles.add(String(fav.title));
+      const key = String(fav.title).toLowerCase().trim();
+      if (!seenSeeds.has(key) && seedTitles.length < 2) {
+        seenSeeds.add(key);
+        seedTitles.push(fav.title);
+      }
+    }
+  }
+  if (!seedTitles.length) {
+    section.classList.add("hidden");
+    grid.innerHTML = "";
+    return;
+  }
+  try {
+    const data = await api("/api/recommend", {
+      seeds: seedTitles.join("||"),
+      excludeIds: Array.from(excludeIds).join(","),
+      excludeTitles: Array.from(excludeTitles).join("||"),
+    });
+    const list = data.results || [];
+    grid.innerHTML = "";
+    if (!list.length) {
+      section.classList.add("hidden");
+      return;
+    }
+    list.forEach((item) => grid.appendChild(animeCard(item)));
+    section.classList.remove("hidden");
+  } catch (error) {
+    section.classList.add("hidden");
+  }
+}
+
 async function loadHome() {
   if (!workerBase()) {
     showWorkerNeeded();
@@ -1185,4 +1241,5 @@ renderRecentSearches();
 renderContinueWatching();
 setQuality(state.quality, true);
 loadHome();
+loadRecommendations();
 registerServiceWorker();

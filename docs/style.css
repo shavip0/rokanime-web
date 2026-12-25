@@ -931,6 +931,17 @@ button.small.danger {
   margin: -4px 0 10px;
   font-size: 0.84rem;
 }
+.reason-pill {
+  margin-top: 6px;
+  font-size: 0.72rem;
+  color: var(--accent, #58a6ff);
+  background: rgba(88, 166, 255, 0.12);
+  border-radius: 6px;
+  padding: 2px 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .player-stage video {
   position: absolute;
   inset: 0;

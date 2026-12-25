@@ -1331,6 +1331,111 @@ async function resolveJikanTitle(query) {
   return String(first.title_english || first.title || "").trim();
 }
 
+async function resolveJikanRecommendations(seedTitle) {
+  const found = await jikanGet(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(seedTitle)}&limit=1`);
+  if (!Array.isArray(found) || !found.length) return [];
+  const malId = found[0] && found[0].mal_id;
+  if (!malId) return [];
+  const recs = await jikanGet(`https://api.jikan.moe/v4/anime/${malId}/recommendations`);
+  if (!Array.isArray(recs)) return [];
+  return recs
+    .slice(0, 4)
+    .map((r) => r && r.entry && r.entry.title)
+    .filter(Boolean);
+}
+
+async function resolvePlayableMatch(title) {
+  const candidates = [];
+  try {
+    candidates.push(...(await animeify.search(title)).map(shapeAnime));
+  } catch (exc) {
+    /* ignore */
+  }
+  if (!candidates.length) {
+    try {
+      candidates.push(...(await awSearch(title, 5)));
+    } catch (exc) {
+      /* ignore */
+    }
+  }
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => scoreSearchResult(b, [title]) - scoreSearchResult(a, [title]));
+  const best = candidates[0];
+  return scoreSearchResult(best, [title]) >= 20 ? best : null;
+}
+
+async function handleRecommend(url) {
+  const seeds = (url.searchParams.get("seeds") || "")
+    .split("||")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 2);
+  const excludeIds = new Set(
+    (url.searchParams.get("excludeIds") || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+  const excludeTitles = new Set(
+    (url.searchParams.get("excludeTitles") || "")
+      .split("||")
+      .map((s) => normSearchTitle(s))
+      .filter(Boolean)
+  );
+  const genres = (url.searchParams.get("genres") || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+
+  const results = [];
+  const tryAdd = (item, reason) => {
+    if (!item || results.length >= 12) return false;
+    const aid = item.anime_id;
+    const key = normSearchTitle(item.title);
+    if (aid && excludeIds.has(aid)) return false;
+    if (key && excludeTitles.has(key)) return false;
+    if (aid) excludeIds.add(aid);
+    if (key) excludeTitles.add(key);
+    results.push({ ...item, reason });
+    return true;
+  };
+
+  for (const seed of seeds) {
+    if (results.length >= 12) break;
+    const recTitles = await resolveJikanRecommendations(seed);
+    for (const recTitle of recTitles) {
+      if (results.length >= 12) break;
+      const match = await resolvePlayableMatch(recTitle);
+      if (match) tryAdd(match, `مشابه لـ ${seed}`);
+    }
+  }
+
+  if (results.length < 12 && genres.length) {
+    let pool = [];
+    try {
+      pool.push(...(await animeify.latestAnime(0)).map(shapeAnime));
+    } catch (exc) {
+      /* ignore */
+    }
+    try {
+      pool.push(...(await awSearch("", 30, genres[0], "")));
+    } catch (exc) {
+      /* ignore */
+    }
+    for (const g of genres) {
+      for (const item of pool) {
+        if (results.length >= 12) break;
+        if (matchesGenre(item.genres, g)) {
+          tryAdd(item, `حسب ذوقك: ${g}`);
+        }
+      }
+    }
+  }
+
+  return jsonResponse({ results, count: results.length });
+}
+
 async function handleSearch(url) {
   const query = (url.searchParams.get("q") || "").trim();
   const genre = (url.searchParams.get("genre") || "").trim();
@@ -1756,6 +1861,7 @@ export default {
       if (path === "/healthz") return await handleHealthz();
       if (path === "/api/home") return await handleHome();
       if (path === "/api/search") return await handleSearch(url);
+      if (path === "/api/recommend") return await handleRecommend(url);
       if (path === "/api/anime") return await handleAnime(url);
       if (path === "/api/related") return await handleRelated(url);
       if (path === "/api/trailer") {
