@@ -1187,6 +1187,27 @@ async function handleHealthz() {
   });
 }
 
+function parseAiredYear(aired) {
+  const m = String(aired || "").match(/\b(19|20)\d{2}\b/);
+  return m ? Number(m[0]) : 0;
+}
+
+function filterAndSortNewAnime(items, limit = 20) {
+  const minYear = new Date().getUTCFullYear() - 1;
+  const seen = new Set();
+  const deduped = [];
+  items.forEach((item, idx) => {
+    if (!item || !item.anime_id || seen.has(item.anime_id)) return;
+    seen.add(item.anime_id);
+    deduped.push({ item, year: parseAiredYear(item.aired), idx });
+  });
+  const recent = deduped.filter((entry) => entry.year >= minYear);
+  const pool = recent.length >= 6 ? recent : deduped.filter((entry) => entry.year > 0);
+  const source = pool.length ? pool : deduped;
+  source.sort((a, b) => (b.year - a.year) || (a.idx - b.idx));
+  return source.slice(0, limit).map((entry) => entry.item);
+}
+
 async function handleHome() {
   const errors = {};
   let newEpisodes = [];
@@ -1202,8 +1223,15 @@ async function handleHome() {
     errors.new_episodes = errorText(exc);
   }
   try {
-    const rows = await animeify.latestAnime();
-    newAnime = rows.map(shapeAnime);
+    const [page0, page1] = await Promise.allSettled([
+      animeify.latestAnime(0),
+      animeify.latestAnime(20),
+    ]);
+    const raw = [];
+    if (page0.status === "fulfilled" && Array.isArray(page0.value)) raw.push(...page0.value);
+    if (page1.status === "fulfilled" && Array.isArray(page1.value)) raw.push(...page1.value);
+    if (!raw.length && page0.status === "rejected") throw page0.reason;
+    newAnime = filterAndSortNewAnime(raw.map(shapeAnime), 20);
   } catch (exc) {
     errors.new_anime = errorText(exc);
   }

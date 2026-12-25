@@ -6,7 +6,7 @@ const state = {
   recentSearches: [],
   current: null,
   episodesCache: {},
-  quality: "fhd",
+  quality: "auto",
   watch: {},
   player: null,
   searchSeq: 0,
@@ -23,12 +23,31 @@ const WORKER_KEY = "rokanime.worker.v1";
 const WATCH_MIN_RESUME = 5;
 const WATCH_DONE_PERCENT = 90;
 const WATCH_SAVE_EVERY_MS = 5000;
-const QUALITY_LABELS = { fhd: "FHD", hd: "HD", sd: "SD" };
+const QUALITY_LABELS = { auto: "تلقائي", fhd: "FHD", hd: "HD", sd: "SD" };
 const QUALITY_HINTS = {
+  auto: "تلقائي حسب سرعة الإنترنت (يتغير ديناميكياً)",
   fhd: "أفضل جودة متاحة (FHD ثم HD ثم SD)",
   hd: "جودة عالية (HD ثم SD)",
   sd: "حجم أصغر (SD)",
 };
+
+function resolveAutoQuality() {
+  const conn = typeof navigator !== "undefined" ? (navigator.connection || navigator.mozConnection || navigator.webkitConnection) : null;
+  if (conn) {
+    if (conn.saveData) return "sd";
+    const type = String(conn.effectiveType || "").toLowerCase();
+    const downlink = Number(conn.downlink) || 0;
+    if (type === "slow-2g" || type === "2g" || (downlink > 0 && downlink < 2)) return "sd";
+    if (type === "3g" || (downlink > 0 && downlink < 6)) return "hd";
+    if (downlink >= 6 || type === "4g") return "fhd";
+  }
+  return "hd";
+}
+
+function effectiveQuality(override) {
+  const q = override && QUALITY_LABELS[override] ? override : (state.quality || "auto");
+  return q === "auto" ? resolveAutoQuality() : q;
+}
 
 const GENRES = [
   ["Action", "أكشن · Action"], ["Adventure", "مغامرات · Adventure"], ["Comedy", "كوميدي · Comedy"],
@@ -165,9 +184,12 @@ function setQuality(quality, quiet) {
   document.querySelectorAll("#quality-select button").forEach((button) => {
     button.classList.toggle("active", button.dataset.quality === quality);
   });
+  const playerSel = $("player-quality");
+  if (playerSel && playerSel.value !== quality) playerSel.value = quality;
   const note = $("quality-note");
-  if (note) note.textContent = QUALITY_HINTS[quality] || "";
-  if (!quiet) toast(`الجودة: ${QUALITY_LABELS[quality]}`);
+  const autoSuffix = quality === "auto" ? ` (${QUALITY_LABELS[resolveAutoQuality()]})` : "";
+  if (note) note.textContent = (QUALITY_HINTS[quality] || "") + autoSuffix;
+  if (!quiet) toast(`الجودة: ${QUALITY_LABELS[quality]}${autoSuffix}`);
 }
 
 function toast(message) {
@@ -201,7 +223,7 @@ function hostBadges(hosts) {
   return Object.entries(labels)
     .filter(([key]) => hosts && hosts[key])
     .map(([, label]) => `<span>${label}</span>`)
-    .join("");
+    .join(" · ");
 }
 
 /* --------------------------------------------------------------- favorites */
@@ -304,6 +326,60 @@ function animeCard(item) {
   return card;
 }
 
+function triggerEpisodeDownload(anime, episodeNumber, quality) {
+  try {
+    const href = watchUrl(anime.anime_id, episodeNumber, anime.title, true, quality);
+    const a = document.createElement("a");
+    a.href = href;
+    a.download = `${(anime.title || "Rokanime").trim()} - E${episodeNumber} (${QUALITY_LABELS[effectiveQuality(quality)]}).mp4`;
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    toast(`بدأ تنزيل الحلقة ${episodeNumber} بجودة ${QUALITY_LABELS[effectiveQuality(quality)]}`);
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function closeDownloadPicker() {
+  $("download-modal")?.classList.add("hidden");
+}
+
+function openDownloadPicker(anime, episode) {
+  const modal = $("download-modal");
+  const container = $("download-quality-options");
+  const sub = $("download-modal-sub");
+  if (!modal || !container) {
+    triggerEpisodeDownload(anime, episode.episode, state.quality);
+    return;
+  }
+  const available = ["fhd", "hd", "sd"].filter((tier) => episode.hosts && episode.hosts[tier]);
+  const options = available.length ? available : ["fhd", "hd", "sd"];
+  if (sub) sub.textContent = `${anime.title || ""} — الحلقة ${episode.episode}`;
+  container.innerHTML = "";
+  const fullLabels = { fhd: "FHD · 1080p", hd: "HD · 720p", sd: "SD · 480p" };
+  options.forEach((tier) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "dl-quality-btn";
+    btn.textContent = fullLabels[tier] || QUALITY_LABELS[tier];
+    btn.addEventListener("click", () => {
+      closeDownloadPicker();
+      triggerEpisodeDownload(anime, episode.episode, tier);
+    });
+    container.appendChild(btn);
+  });
+  modal.classList.remove("hidden");
+}
+
+function wireDownloadPicker() {
+  $("download-modal-close")?.addEventListener("click", closeDownloadPicker);
+  $("download-modal")?.addEventListener("click", (event) => {
+    if (event.target === $("download-modal")) closeDownloadPicker();
+  });
+}
+
 function episodeRow(entry) {
   const { anime, episode } = entry;
   const row = document.createElement("article");
@@ -313,12 +389,18 @@ function episodeRow(entry) {
     <div class="info">
       <p class="name">${escapeHtml(anime.title)}</p>
       <span class="tag">الحلقة ${escapeHtml(String(episode.episode))}</span>
-      <div class="meta">${hostBadges(episode.hosts)}</div>
     </div>
-    <button class="dl">مشاهدة</button>`;
+    <div class="ep-actions">
+      <button class="dl">مشاهدة</button>
+      <button class="ep-dl-btn" type="button" title="تحميل الحلقة">تحميل</button>
+    </div>`;
   row.querySelector(".dl").addEventListener("click", (event) => {
     event.stopPropagation();
     openPlayer(anime, episode.episode);
+  });
+  row.querySelector(".ep-dl-btn").addEventListener("click", (event) => {
+    event.stopPropagation();
+    openDownloadPicker(anime, episode);
   });
   row.addEventListener("click", () => openAnime(anime));
   return row;
@@ -453,8 +535,8 @@ function renderContinueWatching() {
 
 /* ----------------------------------------------------------- inline player */
 
-function watchUrl(animeId, episode, title, download = false) {
-  const params = { animeId, episode, quality: state.quality || "fhd", title: title || "" };
+function watchUrl(animeId, episode, title, download = false, qualityOverride = null) {
+  const params = { animeId, episode, quality: effectiveQuality(qualityOverride), title: title || "" };
   if (download) params.download = "1";
   return workerUrl("/api/watch", params);
 }
@@ -699,6 +781,29 @@ function wirePlayer() {
   });
   $("player-close").addEventListener("click", closePlayer);
   $("player-fullscreen").addEventListener("click", togglePlayerFullscreen);
+  $("player-quality")?.addEventListener("change", (event) => {
+    const chosen = event.target.value;
+    setQuality(chosen, false);
+    if (!state.player) return;
+    const resumeAt = Math.max(0, Number(video.currentTime) || 0);
+    const wasPaused = video.paused;
+    const { anime, episode } = state.player;
+    let newSrc;
+    try {
+      newSrc = watchUrl(anime.anime_id, episode, anime.title, false, chosen);
+    } catch (error) {
+      toast(error.message);
+      return;
+    }
+    state.player.resumeAt = resumeAt;
+    const sourceKey = `${anime.anime_id}|${episode}|${chosen}|${Date.now()}`;
+    state.player.sourceKey = sourceKey;
+    video.dataset.sourceKey = sourceKey;
+    $("player-status").textContent = `جارٍ التبديل إلى ${QUALITY_LABELS[effectiveQuality(chosen)]}…`;
+    video.src = newSrc;
+    video.load();
+    if (!wasPaused) video.play().catch(() => undefined);
+  });
   $("player").addEventListener("click", (event) => {
     if (event.target === $("player")) closePlayer();
   });
@@ -1267,6 +1372,7 @@ loadRecentSearches();
 loadWorkerUrl();
 wire();
 wirePlayer();
+wireDownloadPicker();
 renderFavorites();
 renderRecentSearches();
 renderContinueWatching();

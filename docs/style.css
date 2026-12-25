@@ -285,38 +285,104 @@ main {
 }
 .ep-row {
   display: flex;
-  gap: 10px;
-  padding: 10px;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
   background: var(--bg-card);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 14px;
   cursor: pointer;
 }
 .ep-row:hover { border-color: #33507a; }
 .ep-row .thumb {
-  width: 56px; height: 74px;
-  border-radius: 8px;
+  width: 58px; height: 78px;
+  border-radius: 10px;
   background: #0e1520 center/cover no-repeat;
   flex: 0 0 auto;
 }
-.ep-row .info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.ep-row .name { font-size: .85rem; line-height: 1.3; margin: 0; }
+.ep-row .info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.ep-row .name {
+  font-size: .9rem;
+  font-weight: 700;
+  line-height: 1.35;
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
 .ep-row .tag {
   align-self: flex-start;
-  font-size: .7rem;
-  padding: 2px 8px;
+  font-size: .72rem;
+  padding: 3px 9px;
   border-radius: 999px;
   background: var(--accent-soft);
   color: #cfe4ff;
 }
-.ep-row .dl {
-  margin-inline-start: auto;
-  align-self: center;
-  padding: 8px 12px;
-  background: var(--accent);
-  color: #04121f;
+.ep-row .ep-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 78px;
+}
+.ep-row .dl,
+.ep-row .ep-dl-btn {
+  padding: 7px 12px;
   font-size: .78rem;
   font-weight: 700;
+  border-radius: 10px;
+  text-align: center;
+  white-space: nowrap;
+}
+.ep-row .dl {
+  background: var(--accent);
+  color: #04121f;
+}
+.ep-row .ep-dl-btn {
+  background: var(--accent-soft);
+  color: #cfe4ff;
+  border: 1px solid var(--line);
+}
+.ep-row .ep-dl-btn:hover { border-color: var(--accent); }
+.player-quality-select {
+  background: var(--panel-2, #161b22);
+  color: var(--text, #e6edf3);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-size: .78rem;
+  cursor: pointer;
+}
+.dl-quality-modal {
+  width: min(380px, 100%);
+  padding: 16px;
+}
+.dl-quality-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.dl-quality-btn {
+  padding: 12px 10px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-weight: 700;
+  font-size: .88rem;
+  cursor: pointer;
+}
+.dl-quality-btn:hover {
+  border-color: var(--accent);
+  background: rgba(88, 166, 255, .18);
 }
 
 /* ---------------------------------------------------------------- modal */

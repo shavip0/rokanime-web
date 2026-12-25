@@ -132,7 +132,8 @@
       <div class="quality-row">
         <span class="quality-label">الجودة</span>
         <div id="quality-select" class="quality-select" role="group" aria-label="اختر الجودة">
-          <button type="button" data-quality="fhd" class="active">FHD</button>
+          <button type="button" data-quality="auto" class="active">تلقائي</button>
+          <button type="button" data-quality="fhd">FHD</button>
           <button type="button" data-quality="hd">HD</button>
           <button type="button" data-quality="sd">SD</button>
         </div>
@@ -163,6 +164,19 @@
     </div>
   </div>
 
+  <div id="download-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="download-modal-title">
+    <div class="modal-card dl-quality-modal">
+      <div class="modal-head">
+        <div class="modal-info">
+          <h2 id="download-modal-title">اختر جودة التحميل</h2>
+          <p id="download-modal-sub" class="muted"></p>
+        </div>
+        <button id="download-modal-close" class="link-btn">إغلاق</button>
+      </div>
+      <div id="download-quality-options" class="dl-quality-grid"></div>
+    </div>
+  </div>
+
   <div id="toast" class="toast"></div>
 
   <div id="player" class="player hidden" role="dialog" aria-modal="true" aria-labelledby="player-title">
@@ -173,6 +187,12 @@
           <p id="player-meta" class="muted"></p>
         </div>
         <div class="player-actions">
+          <select id="player-quality" class="player-quality-select" aria-label="جودة الفيديو" title="جودة الفيديو">
+            <option value="auto">تلقائي</option>
+            <option value="fhd">FHD (1080p)</option>
+            <option value="hd">HD (720p)</option>
+            <option value="sd">SD (480p)</option>
+          </select>
           <button id="player-next" class="ghost small hidden" title="الحلقة التالية">الحلقة التالية ⏭</button>
           <button id="player-anime" class="ghost small" title="صفحة الأنمي">صفحة الأنمي</button>
           <button id="player-fullscreen" class="ghost small" title="ملء الشاشة" aria-label="ملء الشاشة">⛶</button>
