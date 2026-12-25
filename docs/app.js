@@ -413,16 +413,10 @@ function renderContinueWatching() {
   const empty = $("continue-empty");
   const count = $("continue-count");
   if (!grid) return;
-  const seenAnime = new Set();
-  const entries = [];
-  for (const entry of Object.values(state.watch)
-    .filter((item) => isResumable(item))
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))) {
-    if (seenAnime.has(entry.animeId)) continue;
-    seenAnime.add(entry.animeId);
-    entries.push(entry);
-    if (entries.length >= 12) break;
-  }
+  const entries = Object.values(state.watch)
+    .filter((entry) => isResumable(entry))
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .slice(0, 12);
   grid.innerHTML = "";
   entries.forEach((entry) => {
     const card = document.createElement("article");
@@ -443,19 +437,13 @@ function renderContinueWatching() {
     });
     card.querySelector(".remove").addEventListener("click", (event) => {
       event.stopPropagation();
-      Object.keys(state.watch).forEach((key) => {
-        const item = state.watch[key];
-        if (item && item.animeId === entry.animeId && isResumable(item)) {
-          delete state.watch[key];
-        }
-      });
-      saveWatch();
+      removeWatch(entry.animeId, entry.episode);
       renderContinueWatching();
     });
     grid.appendChild(card);
   });
   if (empty) empty.classList.toggle("hidden", entries.length > 0);
-  if (count) count.textContent = entries.length ? `${entries.length} أنمي` : "";
+  if (count) count.textContent = entries.length ? `${entries.length} حلقة` : "";
 }
 
 /* ----------------------------------------------------------- inline player */
@@ -472,30 +460,74 @@ function findEpisodeCard(episode) {
   );
 }
 
-function getNextEpisode(animeId, currentEpisode) {
+function sortedEpisodesList(animeId) {
   const raw = state.episodesCache[animeId];
-  if (!Array.isArray(raw) || !raw.length) return null;
-  const sorted = [...raw].sort((a, b) => {
+  if (!Array.isArray(raw) || !raw.length) return [];
+  return [...raw].sort((a, b) => {
     const na = parseFloat(a.episode);
     const nb = parseFloat(b.episode);
     if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
     return String(a.episode).localeCompare(String(b.episode), undefined, { numeric: true });
   });
+}
+
+function getNextEpisode(animeId, currentEpisode) {
+  const sorted = sortedEpisodesList(animeId);
+  if (!sorted.length) return null;
   const idx = sorted.findIndex((ep) => String(ep.episode) === String(currentEpisode));
   if (idx < 0 || idx + 1 >= sorted.length) return null;
   return sorted[idx + 1].episode;
 }
 
-function updatePlayerNextButton() {
-  const btn = $("player-next");
-  if (!btn || !state.player) return;
-  const nextEp = getNextEpisode(state.player.anime.anime_id, state.player.episode);
-  if (nextEp == null) {
-    btn.classList.add("hidden");
+function renderPlayerEpisodes() {
+  const wrap = $("player-episodes-wrap");
+  const list = $("player-episodes");
+  const count = $("player-episodes-count");
+  if (!wrap || !list) return;
+  if (!state.player) {
+    wrap.classList.add("hidden");
+    list.innerHTML = "";
     return;
   }
-  btn.textContent = `الحلقة التالية (${nextEp}) ⏭`;
-  btn.classList.remove("hidden");
+  const sorted = sortedEpisodesList(state.player.anime.anime_id);
+  if (!sorted.length) {
+    wrap.classList.add("hidden");
+    list.innerHTML = "";
+    return;
+  }
+  list.innerHTML = "";
+  sorted.forEach((ep) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const isActive = String(ep.episode) === String(state.player.episode);
+    const entry = getWatch(state.player.anime.anime_id, ep.episode);
+    const isWatched = Boolean(entry && entry.watched === true);
+    btn.className = `player-ep-btn${isActive ? " active" : ""}${isWatched ? " watched" : ""}`;
+    btn.textContent = `${isWatched && !isActive ? "✓ " : ""}الحلقة ${ep.episode}`;
+    btn.addEventListener("click", () => {
+      if (!state.player || isActive) return;
+      const anime = state.player.anime;
+      persistPlayer(false);
+      openPlayer(anime, ep.episode);
+    });
+    list.appendChild(btn);
+  });
+  if (count) count.textContent = `${sorted.length} حلقة`;
+  wrap.classList.remove("hidden");
+}
+
+function updatePlayerNextButton() {
+  const btn = $("player-next");
+  if (btn && state.player) {
+    const nextEp = getNextEpisode(state.player.anime.anime_id, state.player.episode);
+    if (nextEp == null) {
+      btn.classList.add("hidden");
+    } else {
+      btn.textContent = `الحلقة التالية (${nextEp}) ⏭`;
+      btn.classList.remove("hidden");
+    }
+  }
+  renderPlayerEpisodes();
 }
 
 async function ensurePlayerEpisodes(anime) {

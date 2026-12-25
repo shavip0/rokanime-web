@@ -850,11 +850,55 @@ button.small.danger {
   position: relative;
   width: 100%;
   aspect-ratio: 16 / 9;
-  max-height: 74vh;
+  max-height: 64vh;
   background: #000;
   border-radius: 14px;
   overflow: hidden;
   border: 1px solid var(--line);
+}
+.player-episodes-wrap {
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.player-episodes-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.player-episodes-head h3 {
+  margin: 0;
+  font-size: 0.92rem;
+}
+.player-episodes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-bottom: 4px;
+}
+.player-ep-btn {
+  border: 1px solid var(--line);
+  background: var(--panel-2, #161b22);
+  color: var(--ink, #e6edf3);
+  border-radius: 10px;
+  padding: 8px 6px;
+  font-size: 0.82rem;
+  cursor: pointer;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.player-ep-btn.active {
+  border-color: var(--accent, #58a6ff);
+  background: rgba(88, 166, 255, 0.16);
+  font-weight: 700;
+}
+.player-ep-btn.watched:not(.active) {
+  opacity: 0.72;
 }
 .player-stage video {
   position: absolute;
