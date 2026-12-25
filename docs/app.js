@@ -4,6 +4,7 @@ const state = {
   favorites: new Set(),
   favoriteItems: [],
   current: null,
+  episodesCache: {},
   quality: "fhd",
   watch: {},
   player: null,
@@ -412,10 +413,16 @@ function renderContinueWatching() {
   const empty = $("continue-empty");
   const count = $("continue-count");
   if (!grid) return;
-  const entries = Object.values(state.watch)
-    .filter((entry) => isResumable(entry))
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-    .slice(0, 12);
+  const seenAnime = new Set();
+  const entries = [];
+  for (const entry of Object.values(state.watch)
+    .filter((item) => isResumable(item))
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))) {
+    if (seenAnime.has(entry.animeId)) continue;
+    seenAnime.add(entry.animeId);
+    entries.push(entry);
+    if (entries.length >= 12) break;
+  }
   grid.innerHTML = "";
   entries.forEach((entry) => {
     const card = document.createElement("article");
@@ -432,17 +439,23 @@ function renderContinueWatching() {
       <button class="remove" title="إزالة من متابعة المشاهدة" aria-label="إزالة">✕</button>`;
     card.addEventListener("click", (event) => {
       if (event.target.closest(".remove")) return;
-      openPlayer({ anime_id: entry.animeId, title: entry.title || "" }, entry.episode);
+      openPlayer({ anime_id: entry.animeId, title: entry.title || "", thumbnail: entry.thumbnail || "" }, entry.episode);
     });
     card.querySelector(".remove").addEventListener("click", (event) => {
       event.stopPropagation();
-      removeWatch(entry.animeId, entry.episode);
+      Object.keys(state.watch).forEach((key) => {
+        const item = state.watch[key];
+        if (item && item.animeId === entry.animeId && isResumable(item)) {
+          delete state.watch[key];
+        }
+      });
+      saveWatch();
       renderContinueWatching();
     });
     grid.appendChild(card);
   });
   if (empty) empty.classList.toggle("hidden", entries.length > 0);
-  if (count) count.textContent = entries.length ? `${entries.length} حلقة` : "";
+  if (count) count.textContent = entries.length ? `${entries.length} أنمي` : "";
 }
 
 /* ----------------------------------------------------------- inline player */
@@ -459,6 +472,53 @@ function findEpisodeCard(episode) {
   );
 }
 
+function getNextEpisode(animeId, currentEpisode) {
+  const raw = state.episodesCache[animeId];
+  if (!Array.isArray(raw) || !raw.length) return null;
+  const sorted = [...raw].sort((a, b) => {
+    const na = parseFloat(a.episode);
+    const nb = parseFloat(b.episode);
+    if (!Number.isNaN(na) && !Number.isNaN(nb)) return na - nb;
+    return String(a.episode).localeCompare(String(b.episode), undefined, { numeric: true });
+  });
+  const idx = sorted.findIndex((ep) => String(ep.episode) === String(currentEpisode));
+  if (idx < 0 || idx + 1 >= sorted.length) return null;
+  return sorted[idx + 1].episode;
+}
+
+function updatePlayerNextButton() {
+  const btn = $("player-next");
+  if (!btn || !state.player) return;
+  const nextEp = getNextEpisode(state.player.anime.anime_id, state.player.episode);
+  if (nextEp == null) {
+    btn.classList.add("hidden");
+    return;
+  }
+  btn.textContent = `الحلقة التالية (${nextEp}) ⏭`;
+  btn.classList.remove("hidden");
+}
+
+async function ensurePlayerEpisodes(anime) {
+  if (!anime || !anime.anime_id) return;
+  if (Array.isArray(state.episodesCache[anime.anime_id])) {
+    updatePlayerNextButton();
+    return;
+  }
+  try {
+    const data = await api("/api/anime", {
+      id: anime.anime_id,
+      source: anime.source || (String(anime.anime_id).startsWith("aw:") ? "animewitcher" : "animeify"),
+      title: anime.title || "",
+    });
+    state.episodesCache[anime.anime_id] = data.episodes || [];
+    if (state.player && state.player.anime.anime_id === anime.anime_id) {
+      updatePlayerNextButton();
+    }
+  } catch (error) {
+    /* keep next button hidden if episode list fails to load */
+  }
+}
+
 function openPlayer(anime, episode) {
   const video = $("player-video");
   if (!video) return;
@@ -473,7 +533,15 @@ function openPlayer(anime, episode) {
   const resumeAt = isResumable(existing) ? Number(existing.position) || 0 : 0;
   const sourceKey = `${anime.anime_id}|${episode}|${Date.now()}`;
   state.player = {
-    anime: { anime_id: anime.anime_id, title: anime.title || "" },
+    anime: {
+      anime_id: anime.anime_id,
+      title: anime.title || "",
+      thumbnail: anime.thumbnail || "",
+      source: anime.source || "",
+      aired: anime.aired || "",
+      type: anime.type || "",
+      genres: anime.genres || "",
+    },
     episode,
     resumeAt,
     lastSaved: Date.now(),
@@ -481,6 +549,8 @@ function openPlayer(anime, episode) {
   };
   $("player-title").textContent = `${anime.title || anime.anime_id} — الحلقة ${episode}`;
   $("player-meta").textContent = [anime.aired, anime.type].filter(Boolean).join(" · ");
+  updatePlayerNextButton();
+  ensurePlayerEpisodes(state.player.anime);
   $("player-status").textContent = resumeAt > 0
     ? `جارٍ التحميل… سيتم الاستكمال من ${formatClock(resumeAt)}`
     : "جارٍ التحميل…";
@@ -576,6 +646,20 @@ function wirePlayer() {
   video.addEventListener("ended", () => {
     if (state.player) persistPlayer(true);
   });
+  $("player-next")?.addEventListener("click", () => {
+    if (!state.player) return;
+    const nextEp = getNextEpisode(state.player.anime.anime_id, state.player.episode);
+    if (nextEp == null) return;
+    const anime = state.player.anime;
+    persistPlayer(false);
+    openPlayer(anime, nextEp);
+  });
+  $("player-anime")?.addEventListener("click", () => {
+    if (!state.player) return;
+    const anime = state.player.anime;
+    closePlayer();
+    openAnime(anime);
+  });
   $("player-close").addEventListener("click", closePlayer);
   $("player-fullscreen").addEventListener("click", togglePlayerFullscreen);
   $("player").addEventListener("click", (event) => {
@@ -632,6 +716,7 @@ async function openAnime(item) {
       source: item.source || (String(item.anime_id).startsWith("aw:") ? "animewitcher" : "animeify"),
       title: item.title || "",
     });
+    state.episodesCache[item.anime_id] = data.episodes || [];
     renderEpisodes(data.episodes || []);
   } catch (error) {
     grid.innerHTML = `<p class="empty">تعذر تحميل الحلقات: ${escapeHtml(error.message)}</p>`;

@@ -840,11 +840,12 @@ button.small.danger {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
+  flex-wrap: wrap;
   gap: 12px;
 }
 .player-info h2 { margin: 0 0 2px; font-size: 1rem; }
 .player-info p { margin: 0; }
-.player-actions { display: flex; align-items: center; gap: 8px; }
+.player-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .player-stage {
   position: relative;
   width: 100%;
