@@ -1332,16 +1332,31 @@ async function resolveJikanTitle(query) {
 }
 
 async function resolveJikanRecommendations(seedTitle) {
-  const found = await jikanGet(`https://api.jikan.moe/v4/anime?q=${encodeURIComponent(seedTitle)}&limit=1`);
-  if (!Array.isArray(found) || !found.length) return [];
-  const malId = found[0] && found[0].mal_id;
-  if (!malId) return [];
-  const recs = await jikanGet(`https://api.jikan.moe/v4/anime/${malId}/recommendations`);
-  if (!Array.isArray(recs)) return [];
-  return recs
-    .slice(0, 4)
-    .map((r) => r && r.entry && r.entry.title)
-    .filter(Boolean);
+  try {
+    const resp1 = await timedFetch(
+      `https://api.jikan.moe/v4/anime?q=${encodeURIComponent(seedTitle)}&limit=1`,
+      { headers: { "User-Agent": "rokanime-worker/1.0" } },
+      3000
+    );
+    if (resp1.status !== 200) return [];
+    const d1 = await resp1.json();
+    const malId = d1 && Array.isArray(d1.data) && d1.data[0] && d1.data[0].mal_id;
+    if (!malId) return [];
+    const resp2 = await timedFetch(
+      `https://api.jikan.moe/v4/anime/${malId}/recommendations`,
+      { headers: { "User-Agent": "rokanime-worker/1.0" } },
+      3000
+    );
+    if (resp2.status !== 200) return [];
+    const d2 = await resp2.json();
+    if (!Array.isArray(d2 && d2.data)) return [];
+    return d2.data
+      .slice(0, 4)
+      .map((r) => r && r.entry && r.entry.title)
+      .filter(Boolean);
+  } catch (exc) {
+    return [];
+  }
 }
 
 async function resolvePlayableMatch(title) {
@@ -1382,11 +1397,10 @@ async function handleRecommend(url) {
       .map((s) => normSearchTitle(s))
       .filter(Boolean)
   );
-  const genres = (url.searchParams.get("genres") || "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(0, 3);
+  const genreCounts = new Map();
+  for (const g of (url.searchParams.get("genres") || "").split(",").map((s) => s.trim()).filter(Boolean)) {
+    genreCounts.set(g, (genreCounts.get(g) || 0) + 2);
+  }
 
   const results = [];
   const tryAdd = (item, reason) => {
@@ -1403,6 +1417,12 @@ async function handleRecommend(url) {
 
   for (const seed of seeds) {
     if (results.length >= 12) break;
+    const seedMatch = await resolvePlayableMatch(seed);
+    if (seedMatch && seedMatch.genres) {
+      for (const g of String(seedMatch.genres).split(",").map((s) => s.trim()).filter(Boolean)) {
+        genreCounts.set(g, (genreCounts.get(g) || 0) + 1);
+      }
+    }
     const recTitles = await resolveJikanRecommendations(seed);
     for (const recTitle of recTitles) {
       if (results.length >= 12) break;
@@ -1411,19 +1431,26 @@ async function handleRecommend(url) {
     }
   }
 
-  if (results.length < 12 && genres.length) {
-    let pool = [];
+  const topGenres = Array.from(genreCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([g]) => g)
+    .slice(0, 3);
+
+  if (results.length < 12 && topGenres.length) {
+    const pool = [];
     try {
       pool.push(...(await animeify.latestAnime(0)).map(shapeAnime));
     } catch (exc) {
       /* ignore */
     }
-    try {
-      pool.push(...(await awSearch("", 30, genres[0], "")));
-    } catch (exc) {
-      /* ignore */
+    for (const g of topGenres.slice(0, 2)) {
+      try {
+        pool.push(...(await awSearch("", 25, g, "")));
+      } catch (exc) {
+        /* ignore */
+      }
     }
-    for (const g of genres) {
+    for (const g of topGenres) {
       for (const item of pool) {
         if (results.length >= 12) break;
         if (matchesGenre(item.genres, g)) {
