@@ -188,6 +188,31 @@ main {
   gap: 14px;
 }
 
+.grid.row-scroll,
+.continue-grid {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: #2c4159 transparent;
+}
+.grid.row-scroll::-webkit-scrollbar,
+.continue-grid::-webkit-scrollbar { height: 6px; }
+.grid.row-scroll::-webkit-scrollbar-thumb,
+.continue-grid::-webkit-scrollbar-thumb {
+  background: #2c4159;
+  border-radius: 999px;
+}
+.grid.row-scroll .card {
+  flex: 0 0 156px;
+  scroll-snap-align: start;
+}
+
 /* ---------------------------------------------------------------- poster card */
 .card {
   background: var(--bg-card);
@@ -458,6 +483,8 @@ body.queue-open { overflow: hidden; }
   .topbar { gap: 10px; }
   .search { flex: 1 1 100%; order: 3; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 10px; }
+  .grid.row-scroll { gap: 10px; }
+  .grid.row-scroll .card { flex: 0 0 136px; }
   .episodes { grid-template-columns: 1fr; }
 }
 
@@ -710,12 +737,12 @@ button.small.danger {
 /* ------------------------------------------------- watch progress & player */
 
 .continue-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
   gap: 12px;
 }
 
 .continue-card {
+  flex: 0 0 250px;
+  scroll-snap-align: start;
   position: relative;
   display: flex;
   gap: 10px;
