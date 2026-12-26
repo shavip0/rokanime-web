@@ -25,6 +25,12 @@
         <p class="sub">مكتبة الأنمي</p>
       </div>
     </div>
+    <nav class="topnav" aria-label="الأقسام الرئيسية">
+      <button type="button" class="nav-link" data-jump="episodes-section">الحلقات الجديدة</button>
+      <button type="button" class="nav-link" data-jump="anime-section">الأنميات الجديدة</button>
+      <button type="button" class="nav-link" data-jump="favorites-section">المفضلة</button>
+      <button type="button" class="nav-link" data-jump="continue-section">متابعة المشاهدة</button>
+    </nav>
     <form id="search-form" class="search" autocomplete="off">
       <div class="search-bar">
         <input id="search-input" type="search" placeholder="ابحث عن أنمي…" aria-label="بحث">
@@ -107,6 +113,31 @@
       <div id="anime-grid" class="grid"></div>
     </section>
   </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <strong dir="ltr">Rokanime</strong>
+        <span class="muted">مكتبة أنمي خفيفة وسريعة للمشاهدة والتحميل.</span>
+      </div>
+      <div class="footer-links">
+        <button type="button" class="link-btn" data-info="about">عن الموقع</button>
+        <button type="button" class="link-btn" data-info="contact">تواصل</button>
+        <button type="button" class="link-btn" data-info="privacy">الخصوصية</button>
+        <button type="button" class="link-btn" data-info="dmca">حقوق النشر / DMCA</button>
+      </div>
+    </div>
+  </footer>
+
+  <div id="info-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="info-modal-title">
+    <div class="modal-card info-modal-card">
+      <div class="modal-head">
+        <h2 id="info-modal-title">…</h2>
+        <button id="info-modal-close" class="modal-close-btn" type="button" aria-label="إغلاق" title="إغلاق">×</button>
+      </div>
+      <div id="info-modal-body" class="info-modal-body"></div>
+    </div>
+  </div>
 
   <aside id="settings-panel" class="queue-panel" aria-hidden="true">
     <div class="queue-head">

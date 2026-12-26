@@ -2038,7 +2038,20 @@ export default {
       }
       if (path === "/api/resolve") return await handleResolve(url);
       if (path === "/api/watch") return await handleWatch(url, request, ctx);
-      if (env && env.ASSETS) return await env.ASSETS.fetch(request);
+      if (env && env.ASSETS) {
+        const assetRes = await env.ASSETS.fetch(request);
+        if (assetRes.status === 404 && !path.startsWith("/api/")) {
+          const notFoundReq = new Request(new URL("/404.html", url.origin).toString(), { method: "GET" });
+          const nfRes = await env.ASSETS.fetch(notFoundReq);
+          if (nfRes.ok) {
+            return new Response(nfRes.body, {
+              status: 404,
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            });
+          }
+        }
+        return assetRes;
+      }
       if (path === "/") return await handleHealthz();
       return jsonResponse({ error: "not found", path }, 404);
     } catch (exc) {
