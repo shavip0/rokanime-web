@@ -1,0 +1,30 @@
+name: Verify Gate
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Run prevention & correction gate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [ -n "$BASE_SHA" ] && ! echo "$BASE_SHA" | grep -Eq '^0+$' && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            node scripts/verify.mjs --base "$BASE_SHA"
+          else
+            node scripts/verify.mjs
+          fi
