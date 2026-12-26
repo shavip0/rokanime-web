@@ -116,6 +116,26 @@ function thumbUrl(name) {
   return clean ? ANIMEIFY_THUMBS + clean : "";
 }
 
+function cleanAiredText(value) {
+  const s = String(value || "").trim();
+  if (!s) return "";
+  return s
+    .replace(/\bNovemner\b/gi, "November")
+    .replace(/\bOctomber\b/gi, "October")
+    .replace(/\bFebuary\b/gi, "February")
+    .replace(/\bDecemebr\b/gi, "December")
+    .replace(/\bSeptmber\b/gi, "September");
+}
+
+function cleanScore(value) {
+  if (value === undefined || value === null || value === "") return "";
+  const raw = String(value).trim();
+  if (!raw || /^(n\/a|none|null|unknown|-|—|\?)$/i.test(raw)) return "";
+  const num = parseFloat(raw);
+  if (Number.isNaN(num) || num <= 0) return "";
+  return String(Number(num.toFixed(2)));
+}
+
 function shapeAnime(item) {
   const obj = item || {};
   return {
@@ -127,8 +147,8 @@ function shapeAnime(item) {
     type: obj.Type || "",
     status: obj.Status || "",
     episodes: obj.Episodes || "",
-    aired: obj.Premiered || obj.Aired || "",
-    score: obj.Score || "",
+    aired: cleanAiredText(obj.Premiered || obj.Aired || ""),
+    score: cleanScore(obj.Score),
     relation_id: obj.RelationId || "",
     source: "animeify",
   };
@@ -433,8 +453,8 @@ function shapeAwHit(hit) {
     type: hit.type || "",
     status: details.state || "",
     episodes: epsMatch ? epsMatch[0] : "",
-    aired: details.year || details.season || hit.season || "",
-    score: score === 0 ? "0" : String(score || ""),
+    aired: cleanAiredText(details.year || details.season || hit.season || ""),
+    score: cleanScore(score),
     relation_id: "",
     source: "animewitcher",
     source_label: "Anime Witcher",
@@ -1637,11 +1657,12 @@ async function handleAnime(url) {
   let rows = [];
   let awName = "";
   let awHosts = null;
+  let awDetails = null;
   try {
     if (isAw) {
-      const details = await awAnimeDetails(animeId);
-      awName = String(details.name || "").trim();
-      awHosts = hostFlagsFromMap(details.servers);
+      awDetails = await awAnimeDetails(animeId);
+      awName = String(awDetails.name || "").trim();
+      awHosts = hostFlagsFromMap(awDetails.servers);
       rows = await awEpisodes(animeId);
     } else {
       rows = await animeify.episodes(animeId);
@@ -1659,12 +1680,26 @@ async function handleAnime(url) {
     on_disk: false,
   }));
   episodes.sort((a, b) => episodeSortKey(a.episode) - episodeSortKey(b.episode));
-  return jsonResponse({
+  const payload = {
     anime_id: animeId,
     title,
     source: isAw ? "animewitcher" : "animeify",
     episodes,
-  });
+  };
+  if (isAw && awDetails) {
+    const info = awDetails.details && typeof awDetails.details === "object" ? awDetails.details : {};
+    const rating = awDetails.rating && typeof awDetails.rating === "object" ? awDetails.rating : {};
+    const story = String(awDetails.story || awDetails.description || info.story || "").trim();
+    const score = cleanScore(rating.rate || awDetails.average_rate);
+    const aired = cleanAiredText(info.year || info.season || awDetails.season || "");
+    const thumb = pickPoster(awDetails);
+    if (story) payload.synopsis = story;
+    if (score) payload.score = score;
+    if (aired) payload.aired = aired;
+    if (thumb) payload.thumbnail = thumb;
+    if (awDetails.type) payload.type = awDetails.type;
+  }
+  return jsonResponse(payload);
 }
 
 async function handleRelated(url) {

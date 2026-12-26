@@ -46,22 +46,36 @@
     <section id="search-section" class="section hidden">
       <div class="section-head">
         <h2>نتائج البحث</h2>
-        <button class="link-btn" data-close="search-section">مسح</button>
+        <button class="link-btn" data-close="search-section">مسح الكل</button>
+      </div>
+      <div class="search-toolbar">
+        <div id="search-chips" class="filter-chips"></div>
+        <div class="search-meta-controls">
+          <span id="search-count" class="muted"></span>
+          <select id="search-sort" class="sort-select" aria-label="ترتيب النتائج">
+            <option value="relevance">الترتيب: الأبرز</option>
+            <option value="score">الأعلى تقييماً</option>
+            <option value="newest">الأحدث</option>
+            <option value="title">الأبجدي (A-Z)</option>
+          </select>
+        </div>
       </div>
       <p id="search-hint" class="muted search-hint hidden"></p>
       <div id="search-grid" class="grid"></div>
+      <div id="search-more-wrap" class="more-wrap hidden">
+        <button id="search-more" type="button" class="ghost">عرض المزيد</button>
+      </div>
     </section>
 
-    <section id="continue-section" class="section">
+    <section id="continue-section" class="section home-section hidden">
       <div class="section-head">
         <h2>متابعة المشاهدة</h2>
         <span id="continue-count" class="muted"></span>
       </div>
       <div id="continue-grid" class="continue-grid"></div>
-      <p id="continue-empty" class="empty">ستظهر هنا الحلقات التي بدأت مشاهدتها لتكملها من حيث توقفت.</p>
     </section>
 
-    <section id="recommend-section" class="section hidden">
+    <section id="recommend-section" class="section home-section hidden">
       <div class="section-head">
         <h2>مقترح لك</h2>
         <span class="muted">حسب مشاهداتك</span>
@@ -69,16 +83,15 @@
       <div id="recommend-grid" class="grid row-scroll"></div>
     </section>
 
-    <section class="section">
+    <section id="favorites-section" class="section home-section hidden">
       <div class="section-head">
         <h2>المفضلة</h2>
         <span id="favorites-count" class="muted"></span>
       </div>
       <div id="favorites-grid" class="grid row-scroll"></div>
-      <p id="favorites-empty" class="empty">لا توجد عناصر في المفضلة بعد. اضغط ☆ على أي أنمي لإضافته.</p>
     </section>
 
-    <section class="section">
+    <section id="episodes-section" class="section home-section">
       <div class="section-head">
         <h2>الحلقات الجديدة</h2>
         <span class="muted">الأحدث من الموقع</span>
@@ -86,7 +99,7 @@
       <div id="episodes-list" class="episodes"></div>
     </section>
 
-    <section class="section">
+    <section id="anime-section" class="section home-section">
       <div class="section-head">
         <h2>الأنميات الجديدة</h2>
         <span class="muted">أضيفت حديثًا</span>
@@ -117,11 +130,16 @@
   <div id="modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal-card">
       <div class="modal-head">
-        <div>
-          <h2 id="modal-title">…</h2>
-          <p id="modal-meta" class="muted"></p>
+        <div class="modal-hero">
+          <div id="modal-poster" class="modal-poster hidden"></div>
+          <div class="modal-head-info">
+            <h2 id="modal-title">…</h2>
+            <div id="modal-badges" class="modal-badges"></div>
+            <p id="modal-meta" class="muted"></p>
+            <p id="modal-story" class="modal-story hidden"></p>
+          </div>
         </div>
-        <button id="modal-close" class="link-btn">إغلاق</button>
+        <button id="modal-close" class="modal-close-btn" type="button" aria-label="إغلاق" title="إغلاق">×</button>
       </div>
       <div class="modal-actions">
         <button id="modal-fav" class="ghost">☆ المفضلة</button>
@@ -149,6 +167,7 @@
           <iframe id="trailer-iframe" title="تريلر الأنمي" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
         </div>
         <p id="trailer-empty" class="empty hidden">لا يتوفر تريلر لهذا الأنمي.</p>
+        <button id="trailer-retry" type="button" class="ghost small hidden">إعادة المحاولة</button>
         <a id="trailer-link" class="trailer-link hidden" target="_blank" rel="noopener">فتح في يوتيوب</a>
       </div>
 
@@ -201,6 +220,14 @@
       </div>
       <div class="player-stage">
         <video id="player-video" playsinline webkit-playsinline controls preload="metadata"></video>
+        <div id="player-overlay" class="player-overlay hidden">
+          <div id="player-spinner" class="spinner" aria-hidden="true"></div>
+          <p id="player-overlay-msg" class="player-overlay-msg">جارٍ تحميل الفيديو…</p>
+          <div class="player-overlay-actions">
+            <button id="player-retry" type="button" class="primary small hidden">إعادة المحاولة</button>
+            <button id="player-fallback-q" type="button" class="ghost small hidden">تجربة جودة أقل</button>
+          </div>
+        </div>
       </div>
       <p id="player-status" class="muted player-status"></p>
       <div id="player-episodes-wrap" class="player-episodes-wrap hidden">
