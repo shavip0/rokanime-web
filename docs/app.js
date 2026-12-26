@@ -33,7 +33,19 @@ const state = {
   translateCache: {},
   fsControlsTimer: null,
   homeLoaded: false,
-  episodesPageShown: 20,
+  episodesFeed: {
+    items: [],
+    seenIds: new Set(),
+    nextFrom: 0,
+    hasMore: true,
+    loading: false,
+    loadedOnce: false,
+    error: "",
+    scrollY: 0,
+    restoreScrollPending: false,
+    restoreTargetCount: 0,
+  },
+  episodesObserver: null,
   videoNativeFs: false,
 };
 
@@ -172,7 +184,9 @@ function workerUrl(path, params) {
 }
 
 const API_TIMEOUT_MS = 15000;
-const PLAYER_TIMEOUT_MS = 10000;
+const PLAYER_TIMEOUT_MS = 30000;
+const EPISODES_BATCH_SIZE = 25;
+const EPISODES_STATE_KEY = "rokanime.episodesFeed.v1";
 const SEARCH_PAGE_SIZE = 24;
 
 const TYPE_AR = {
@@ -190,15 +204,30 @@ function formatTypeAr(value) {
   return TYPE_AR[raw.toLowerCase()] || raw;
 }
 
-function epLabelText(ep) {
+function isMovieAnime(anime) {
+  return Boolean(anime && (anime.is_movie === true || formatTypeAr(anime.type) === "فيلم"));
+}
+
+function isMovieEpisodeToken(ep, anime) {
+  const s = String(ep ?? "").trim().toLowerCase();
+  if (s === "0" || s === "00" || s === "movie" || s === "full") return true;
+  if (isMovieAnime(anime) && s === "1") return true;
+  return false;
+}
+
+function episodeParamForUrl(ep, anime) {
+  return isMovieEpisodeToken(ep, anime) ? "movie" : String(ep ?? "").trim();
+}
+
+function epLabelText(ep, anime) {
+  if (isMovieEpisodeToken(ep, anime)) return "الفيلم كامل";
   const s = String(ep ?? "").trim();
-  if (s === "0" || s === "00") return "الفيلم كامل";
   return `\u200Fالحلقة \u200E${s}`;
 }
 
-function epLabelHtml(ep) {
+function epLabelHtml(ep, anime) {
+  if (isMovieEpisodeToken(ep, anime)) return `<bdi dir="rtl">الفيلم كامل</bdi>`;
   const s = String(ep ?? "").trim();
-  if (s === "0" || s === "00") return `<bdi dir="rtl">الفيلم كامل</bdi>`;
   return `<bdi dir="rtl">الحلقة <span dir="ltr">${escapeHtml(s)}</span></bdi>`;
 }
 
@@ -510,7 +539,8 @@ function animeCard(item) {
   const scoreText = formatScore(item.score);
   const airedText = formatAiredAr(item.aired);
   const typeLabel = formatTypeAr(item.type) || "";
-  const epLabel = item.episodes ? `${escapeHtml(String(item.episodes))} حلقة` : "";
+  const isMovie = isMovieAnime(item);
+  const epLabel = !isMovie && item.episodes ? `${escapeHtml(String(item.episodes))} حلقة` : "";
   card.innerHTML = `
     <button class="fav-btn ${isFav ? "on" : ""}" type="button" title="المفضلة" aria-label="${isFav ? "إزالة من المفضلة" : "إضافة للمفضلة"}" aria-pressed="${isFav ? "true" : "false"}">${isFav ? "★" : "☆"}</button>
     <div class="poster" ${poster(item.thumbnail)}>
@@ -538,16 +568,21 @@ function animeCard(item) {
 async function triggerEpisodeDownload(anime, episodeNumber, quality) {
   let href;
   const effQ = effectiveQuality(quality);
+  const isMov = isMovieEpisodeToken(episodeNumber, anime);
+  const epApi = isMov ? "movie" : episodeNumber;
+  const epName = isMov ? "الفيلم كامل" : `الحلقة ${episodeNumber}`;
   try {
-    href = watchUrl(anime.anime_id, episodeNumber, anime.title, true, quality);
+    href = watchUrl(anime.anime_id, epApi, anime.title, true, quality);
   } catch (error) {
     toast(`فشل التحميل: ${error.message}`);
     return;
   }
-  toast(`جارٍ تجهيز تحميل الحلقة ${episodeNumber} (${QUALITY_LABELS[effQ]})…`);
+  toast(`جارٍ تجهيز تحميل ${epName} (${QUALITY_LABELS[effQ]})…`);
   const a = document.createElement("a");
   a.href = href;
-  a.download = `${(anime.title || "Rokanime").trim()} - E${episodeNumber} (${QUALITY_LABELS[effQ]}).mp4`;
+  a.download = isMov
+    ? `${(anime.title || "Rokanime").trim()} - Full Movie (${QUALITY_LABELS[effQ]}).mp4`
+    : `${(anime.title || "Rokanime").trim()} - E${episodeNumber} (${QUALITY_LABELS[effQ]}).mp4`;
   a.rel = "noopener";
   document.body.appendChild(a);
   a.click();
@@ -565,7 +600,7 @@ async function triggerEpisodeDownload(anime, episodeNumber, quality) {
       toast(`تعذر التحميل (HTTP ${res.status}): قد يكون السيرفر غير متاح حالياً`);
       return;
     }
-    toast(`بدأ تنزيل الحلقة ${episodeNumber} بجودة ${QUALITY_LABELS[effQ]} ✓`);
+    toast(`بدأ تنزيل ${epName} بجودة ${QUALITY_LABELS[effQ]} ✓`);
   } catch (error) {
     if (error && error.name !== "AbortError") {
       toast(`تحذير: تعذر التحقق من رابط التحميل (${error.message})`);
@@ -587,7 +622,7 @@ function openDownloadPicker(anime, episode) {
   }
   const available = ["fhd", "hd", "sd"].filter((tier) => episode.hosts && episode.hosts[tier]);
   const options = available.length ? available : ["fhd", "hd", "sd"];
-  if (sub) sub.textContent = `${anime.title || ""} — الحلقة ${episode.episode}`;
+  if (sub) sub.textContent = `${anime.title || ""} — ${epLabelText(episode.episode, anime)}`;
   container.innerHTML = "";
   const fullLabels = { fhd: "FHD · 1080p", hd: "HD · 720p", sd: "SD · 480p" };
   options.forEach((tier) => {
@@ -613,55 +648,67 @@ function wireDownloadPicker() {
 
 function formatReleaseDateAr(epObj, animeObj) {
   const raw = String((epObj && (epObj.released || epObj.date || epObj.created_at)) || "").trim();
-  if (!raw) return formatAiredAr((animeObj && animeObj.aired) || "");
-  if (/^new$/i.test(raw)) return "جديد";
-  const ts = Date.parse(raw);
-  if (!Number.isNaN(ts)) {
-    try {
-      return new Intl.DateTimeFormat("ar-SA", { day: "numeric", month: "short", year: "numeric" }).format(new Date(ts));
-    } catch (error) {
-      return formatAiredAr(raw);
+  if (raw && !/^new$/i.test(raw)) {
+    const ts = Date.parse(raw);
+    if (!Number.isNaN(ts)) {
+      try {
+        return new Intl.DateTimeFormat("ar-SA", { day: "numeric", month: "short", year: "numeric" }).format(new Date(ts));
+      } catch (error) {
+        return formatAiredAr(raw);
+      }
     }
+    return formatAiredAr(raw);
   }
-  return formatAiredAr(raw);
+  const airedAr = formatAiredAr((animeObj && animeObj.aired) || "");
+  if (airedAr) return `تاريخ العرض: ${airedAr}`;
+  return "جديد";
 }
 
 function episodeReleaseTimestamp(entry) {
   const ep = entry && entry.episode;
   const raw = String((ep && (ep.released || ep.date || ep.created_at)) || "").trim();
   const ts = raw && !/^new$/i.test(raw) ? Date.parse(raw) : NaN;
-  return Number.isNaN(ts) ? 0 : ts;
+  if (!Number.isNaN(ts)) return ts;
+  const eid = parseFloat(String((ep && ep.id) || ""));
+  return Number.isFinite(eid) ? eid : 0;
 }
 
 function episodeRow(entry, showDate = false) {
   const { anime, episode } = entry;
   const row = document.createElement("article");
   row.className = "ep-row";
-  const epLbl = epLabelText(episode.episode);
+  const epLbl = epLabelText(episode.episode, anime);
   const label = `${anime.title || "أنمي"} ${epLbl}`;
+  const isMov = isMovieEpisodeToken(episode.episode, anime);
   const relDate = showDate ? formatReleaseDateAr(episode, anime) : "";
+  const isNew = /^new$/i.test(String((episode && episode.released) || "").trim());
   row.innerHTML = `
     <div class="thumb" ${poster(anime.thumbnail)}></div>
     <div class="info">
       <p class="name" dir="auto">${escapeHtml(anime.title)}</p>
       <div class="ep-row-meta">
-        <span class="tag">${epLabelHtml(episode.episode)}</span>
+        <span class="tag">${epLabelHtml(episode.episode, anime)}</span>
         ${relDate ? `<span class="ep-release-date">${escapeHtml(relDate)}</span>` : ""}
+        ${showDate && isNew && relDate !== "جديد" ? `<span class="ep-new-pill">جديد</span>` : ""}
       </div>
     </div>
     <div class="ep-actions">
-      <button class="dl" type="button" aria-label="مشاهدة ${escapeHtml(label)}">مشاهدة</button>
+      <button class="dl" type="button" aria-label="مشاهدة ${escapeHtml(label)}">${isMov ? "مشاهدة الفيلم" : "مشاهدة"}</button>
       <button class="ep-dl-btn" type="button" title="تحميل" aria-label="تحميل ${escapeHtml(label)}">تحميل</button>
     </div>`;
   row.querySelector(".dl").addEventListener("click", (event) => {
     event.stopPropagation();
+    if (state.view === "episodes") saveEpisodesFeedSnapshot();
     openPlayer(anime, episode.episode);
   });
   row.querySelector(".ep-dl-btn").addEventListener("click", (event) => {
     event.stopPropagation();
     openDownloadPicker(anime, episode);
   });
-  row.addEventListener("click", () => openAnime(anime));
+  row.addEventListener("click", () => {
+    if (state.view === "episodes") saveEpisodesFeedSnapshot();
+    openAnime(anime);
+  });
   return row;
 }
 
@@ -880,11 +927,11 @@ function renderPlayerEpisodes() {
   sorted.forEach((ep) => {
     const btn = document.createElement("button");
     btn.type = "button";
-    const isActive = String(ep.episode) === String(state.player.episode);
+    const isActive = episodeParamForUrl(ep.episode, state.player.anime) === episodeParamForUrl(state.player.episode, state.player.anime);
     const entry = getWatch(state.player.anime.anime_id, ep.episode);
     const isWatched = Boolean(entry && entry.watched === true);
     btn.className = `player-ep-btn${isActive ? " active" : ""}${isWatched ? " watched" : ""}`;
-    btn.innerHTML = `${isWatched && !isActive ? "✓ " : ""}${epLabelHtml(ep.episode)}`;
+    btn.innerHTML = `${isWatched && !isActive ? "✓ " : ""}${epLabelHtml(ep.episode, state.player.anime)}`;
     btn.addEventListener("click", () => {
       if (!state.player || isActive) return;
       const anime = state.player.anime;
@@ -893,7 +940,11 @@ function renderPlayerEpisodes() {
     });
     list.appendChild(btn);
   });
-  if (count) count.textContent = `${sorted.length} حلقة`;
+  if (count) {
+    count.textContent = sorted.length === 1 && isMovieEpisodeToken(sorted[0].episode, state.player.anime)
+      ? "الفيلم كامل"
+      : `${sorted.length} حلقة`;
+  }
   wrap.classList.remove("hidden");
 }
 
@@ -933,11 +984,16 @@ async function ensurePlayerEpisodes(anime) {
 }
 
 let playerTimeoutTimer = null;
+let playerCountdownTimer = null;
 
 function clearPlayerTimeout() {
   if (playerTimeoutTimer) {
     clearTimeout(playerTimeoutTimer);
     playerTimeoutTimer = null;
+  }
+  if (playerCountdownTimer) {
+    clearInterval(playerCountdownTimer);
+    playerCountdownTimer = null;
   }
 }
 
@@ -959,7 +1015,7 @@ function showPlayerOverlay(mode, message, posterUrl) {
     overlay.style.backgroundImage = "";
   }
   if (spinner) spinner.classList.toggle("hidden", mode !== "loading");
-  if (msg) msg.textContent = message || (mode === "loading" ? "جارٍ تحميل الفيديو…" : "تعذر تشغيل الحلقة");
+  if (msg) msg.textContent = message || (mode === "loading" ? "جارٍ تحميل الفيديو…" : "تعذر تشغيل الفيديو");
   if (retry) retry.classList.toggle("hidden", mode !== "error");
   if (altBtn) {
     const isAltNow = Boolean(state.player && state.player.alt);
@@ -973,16 +1029,28 @@ function showPlayerOverlay(mode, message, posterUrl) {
   overlay.classList.remove("hidden");
 }
 
-function startPlayerTimeout(sourceKey) {
+function startPlayerTimeout(sourceKey, baseLabel) {
   clearPlayerTimeout();
+  const totalSec = Math.round(PLAYER_TIMEOUT_MS / 1000);
+  const startedAt = Date.now();
+  const label = baseLabel || (state.player && state.player.alt ? "جارٍ تحميل السيرفر البديل…" : "جارٍ تحميل الفيديو…");
+  const updateMsg = () => {
+    if (!state.player || state.player.sourceKey !== sourceKey) return;
+    const elapsed = Math.min(totalSec, Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    const msgEl = $("player-overlay-msg");
+    if (msgEl) msgEl.textContent = `${label} (${elapsed} / ${totalSec} ثانية)`;
+  };
+  updateMsg();
+  playerCountdownTimer = setInterval(updateMsg, 1000);
   playerTimeoutTimer = setTimeout(() => {
+    clearPlayerTimeout();
     if (!state.player || state.player.sourceKey !== sourceKey) return;
     const video = $("player-video");
     if (video && !video.paused && video.currentTime > 0 && video.readyState >= 3) return;
     $("player-status").textContent = "";
     showPlayerOverlay(
       "error",
-      "لم يبدأ تشغيل الحلقة خلال 10 ثوانٍ. قد يكون السيرفر مزدحماً أو محجوباً (مثل حد الباندويث في Mega). جرّب إعادة المحاولة أو سيرفراً بديلاً أو جودة أقل.",
+      `لم يبدأ تشغيل الفيديو خلال ${totalSec} ثانية. قد يكون السيرفر بطيئاً أو محجوباً. جرّب إعادة المحاولة أو سيرفراً بديلاً أو جودة أقل.`,
       state.player.anime.thumbnail
     );
   }, PLAYER_TIMEOUT_MS);
@@ -1008,9 +1076,10 @@ function openPlayer(anime, episode, opts = {}) {
   const video = $("player-video");
   if (!video) return;
   const useAlt = Boolean(opts.alt);
+  const epParam = episodeParamForUrl(episode, anime);
   let src;
   try {
-    src = watchUrl(anime.anime_id, episode, anime.title, false, opts.quality || null, useAlt);
+    src = watchUrl(anime.anime_id, epParam, anime.title, false, opts.quality || null, useAlt);
   } catch (error) {
     toast(error.message);
     return;
@@ -1019,7 +1088,7 @@ function openPlayer(anime, episode, opts = {}) {
   const resumeAt = opts.resumeAt !== undefined
     ? Number(opts.resumeAt) || 0
     : (isResumable(existing) ? Number(existing.position) || 0 : 0);
-  const sourceKey = `${anime.anime_id}|${episode}|${useAlt ? "alt" : "pri"}|${Date.now()}`;
+  const sourceKey = `${anime.anime_id}|${epParam}|${useAlt ? "alt" : "pri"}|${Date.now()}`;
   state.player = {
     anime: {
       anime_id: anime.anime_id,
@@ -1029,8 +1098,10 @@ function openPlayer(anime, episode, opts = {}) {
       aired: anime.aired || "",
       type: anime.type || "",
       genres: anime.genres || "",
+      is_movie: Boolean(anime.is_movie),
     },
     episode,
+    epParam,
     alt: useAlt,
     resumeAt,
     lastSaved: Date.now(),
@@ -1039,23 +1110,24 @@ function openPlayer(anime, episode, opts = {}) {
   if (!opts.skipHistory) {
     pushUrlState({
       anime: anime.anime_id,
-      ep: episode,
+      ep: epParam,
       title: anime.title || "",
       source: anime.source || "",
     });
   }
-  $("player-title").textContent = `${anime.title || anime.anime_id} — ${epLabelText(episode)}`;
+  $("player-title").textContent = `${anime.title || anime.anime_id} — ${epLabelText(episode, anime)}`;
   $("player-meta").textContent = [formatAiredAr(anime.aired), formatTypeAr(anime.type)].filter(Boolean).join(" · ");
   updatePlayerNextButton();
   ensurePlayerEpisodes(state.player.anime);
-  const loadMsg = resumeAt > 0
-    ? `جارٍ التحميل… سيتم الاستكمال من ${formatClock(resumeAt)}`
-    : "جارٍ تحميل الفيديو…";
+  const baseLoadMsg = useAlt
+    ? "جارٍ تحميل السيرفر البديل…"
+    : (resumeAt > 0 ? `جارٍ التحميل (استكمال من ${formatClock(resumeAt)})…` : "جارٍ تحميل الفيديو…");
   $("player-status").textContent = "";
-  showPlayerOverlay("loading", loadMsg, anime.thumbnail);
-  startPlayerTimeout(sourceKey);
+  showPlayerOverlay("loading", `${baseLoadMsg} (0 / 30 ثانية)`, anime.thumbnail);
+  startPlayerTimeout(sourceKey, baseLoadMsg);
   $("player").classList.remove("hidden");
   document.body.style.overflow = "hidden";
+  syncFullscreenButtons();
   video.pause();
   video.dataset.sourceKey = sourceKey;
   video.src = src;
@@ -1071,17 +1143,17 @@ function openPlayer(anime, episode, opts = {}) {
       }
     }
     $("player-status").textContent = "";
-    startPlayerTimeout(sourceKey);
+    if (!playerTimeoutTimer) startPlayerTimeout(sourceKey, baseLoadMsg);
   };
   video.onwaiting = () => {
     if (!state.player || video.dataset.sourceKey !== state.player.sourceKey) return;
     $("player-status").textContent = "";
     showPlayerOverlay("loading", "جارٍ التخزين المؤقت…", anime.thumbnail);
-    startPlayerTimeout(sourceKey);
+    startPlayerTimeout(sourceKey, "جارٍ التخزين المؤقت…");
   };
   video.onstalled = () => {
     if (!state.player || video.dataset.sourceKey !== state.player.sourceKey) return;
-    startPlayerTimeout(sourceKey);
+    if (!playerTimeoutTimer) startPlayerTimeout(sourceKey, "جارٍ تحميل الفيديو…");
   };
   video.ontimeupdate = () => {
     if (!state.player || video.dataset.sourceKey !== state.player.sourceKey) return;
@@ -1101,7 +1173,7 @@ function openPlayer(anime, episode, opts = {}) {
     if (!state.player || video.dataset.sourceKey !== state.player.sourceKey) return;
     clearPlayerTimeout();
     $("player-status").textContent = "";
-    showPlayerOverlay("error", "تعذر تشغيل الحلقة (قد يكون المصدر غير متاح أو محجوباً).", anime.thumbnail);
+    showPlayerOverlay("error", "تعذر تشغيل الفيديو (قد يكون المصدر غير متاح أو محجوباً). جرّب إعادة المحاولة أو السيرفر البديل.", anime.thumbnail);
   };
   video.play().catch(() => {
     /* autoplay may be blocked */
@@ -1167,8 +1239,9 @@ function closePlayer(opts = {}) {
   if (!opts.skipHistory) {
     if (state.current && !$("modal").classList.contains("hidden")) {
       pushUrlState({ anime: state.current.anime_id, title: state.current.title || "", source: state.current.source || "" });
-    } else if (state.view === "favorites" || state.view === "continue") {
+    } else if (state.view === "favorites" || state.view === "continue" || state.view === "episodes") {
       pushUrlState({ view: state.view });
+      if (state.view === "episodes") restoreEpisodesFeedScroll();
     } else if (prevAnime && $("search-section") && !$("search-section").classList.contains("hidden")) {
       pushUrlState({
         q: $("search-input")?.value.trim() || "",
@@ -1194,15 +1267,21 @@ function isPlayerFullscreenActive() {
 
 function syncFullscreenButtons() {
   const active = isPlayerFullscreenActive();
+  const container = $("player");
+  if (container) container.classList.toggle("is-fs-active", active);
   const label = active ? "الخروج من ملء الشاشة" : "ملء الشاشة";
-  const icon = active ? "✕" : "⛶";
-  ["player-fullscreen", "player-fs-float"].forEach((id) => {
-    const btn = $(id);
-    if (!btn) return;
-    btn.textContent = icon;
-    btn.title = label;
-    btn.setAttribute("aria-label", label);
-  });
+  const pageBtn = $("player-fullscreen");
+  if (pageBtn) {
+    pageBtn.textContent = active ? "✕" : "⛶";
+    pageBtn.title = label;
+    pageBtn.setAttribute("aria-label", label);
+  }
+  const floatBtn = $("player-fs-float");
+  if (floatBtn) {
+    floatBtn.title = label;
+    floatBtn.setAttribute("aria-label", label);
+    floatBtn.setAttribute("aria-pressed", active ? "true" : "false");
+  }
 }
 
 function lockLandscapeOrientation() {
@@ -1405,6 +1484,7 @@ function wirePlayer() {
     togglePlayerFullscreen();
   });
   video.addEventListener("touchend", (event) => {
+    if (event.target && event.target.closest && event.target.closest("button")) return;
     const now = Date.now();
     if (now - lastTapAt < 300 && event.touches.length === 0) {
       event.preventDefault();
@@ -1441,19 +1521,23 @@ function wirePlayer() {
     if (!state.player) return;
     const resumeAt = Math.max(0, Number(video.currentTime) || 0);
     const wasPaused = video.paused;
-    const { anime, episode } = state.player;
+    const { anime, episode, alt } = state.player;
+    const epParam = episodeParamForUrl(episode, anime);
     let newSrc;
     try {
-      newSrc = watchUrl(anime.anime_id, episode, anime.title, false, chosen);
+      newSrc = watchUrl(anime.anime_id, epParam, anime.title, false, chosen, Boolean(alt));
     } catch (error) {
       toast(error.message);
       return;
     }
     state.player.resumeAt = resumeAt;
-    const sourceKey = `${anime.anime_id}|${episode}|${chosen}|${Date.now()}`;
+    const sourceKey = `${anime.anime_id}|${epParam}|${chosen}|${alt ? "alt" : "pri"}|${Date.now()}`;
     state.player.sourceKey = sourceKey;
     video.dataset.sourceKey = sourceKey;
-    $("player-status").textContent = `جارٍ التبديل إلى ${QUALITY_LABELS[effectiveQuality(chosen)]}…`;
+    const label = `جارٍ التبديل إلى ${QUALITY_LABELS[effectiveQuality(chosen)]}…`;
+    $("player-status").textContent = "";
+    showPlayerOverlay("loading", `${label} (0 / 30 ثانية)`, anime.thumbnail);
+    startPlayerTimeout(sourceKey, label);
     video.src = newSrc;
     video.load();
     if (!wasPaused) video.play().catch(() => undefined);
@@ -1487,7 +1571,8 @@ function paintEpisodeWatch(card, episode) {
   if (badge) badge.classList.toggle("hidden", !watched);
   if (bar) bar.style.width = watched ? "100%" : resumable ? `${percent}%` : "0%";
   if (watchBtn) {
-    watchBtn.textContent = resumable ? `استكمال ${formatClock(entry.position)}` : "مشاهدة";
+    const isMov = isMovieEpisodeToken(episode, state.current);
+    watchBtn.textContent = resumable ? `استكمال ${formatClock(entry.position)}` : (isMov ? "مشاهدة الفيلم كامل" : "مشاهدة");
     watchBtn.classList.toggle("resuming", resumable);
   }
   if (toggleBtn) {
@@ -1627,7 +1712,9 @@ function paintModalHeader(item) {
     if (scoreText) parts.push(`<span class="meta-badge score">★ ${escapeHtml(scoreText)}</span>`);
     if (airedText) parts.push(`<span class="meta-badge">${escapeHtml(airedText)}</span>`);
     if (item.type) parts.push(`<span class="meta-badge">${escapeHtml(formatTypeAr(item.type))}</span>`);
-    if (item.episodes || item.episodes_total) parts.push(`<span class="meta-badge">${escapeHtml(String(item.episodes || item.episodes_total))} حلقة</span>`);
+    if (!isMovieAnime(item) && (item.episodes || item.episodes_total)) {
+      parts.push(`<span class="meta-badge">${escapeHtml(String(item.episodes || item.episodes_total))} حلقة</span>`);
+    }
     badgesEl.innerHTML = parts.join("");
   }
   const metaEl = $("modal-meta");
@@ -1767,6 +1854,7 @@ async function openAnime(item, opts = {}) {
     if (data.score && !state.current.score) state.current.score = data.score;
     if (data.aired && !state.current.aired) state.current.aired = data.aired;
     if (data.type && !state.current.type) state.current.type = data.type;
+    if (data.is_movie) state.current.is_movie = true;
     if (data.genres && !state.current.genres) state.current.genres = data.genres;
     if (data.episodes_total && !state.current.episodes) state.current.episodes = data.episodes_total;
     if (data.synopsis && !state.current.synopsis) state.current.synopsis = data.synopsis;
@@ -1788,7 +1876,10 @@ function closeModal(opts = {}) {
   $("modal")?.classList.add("hidden");
   state.current = null;
   if (!opts.skipHistory) {
-    if ($("search-section") && !$("search-section").classList.contains("hidden")) {
+    if (state.view === "favorites" || state.view === "continue" || state.view === "episodes") {
+      pushUrlState({ view: state.view });
+      if (state.view === "episodes") restoreEpisodesFeedScroll();
+    } else if ($("search-section") && !$("search-section").classList.contains("hidden")) {
       pushUrlState({
         q: $("search-input")?.value.trim() || "",
         genre: $("filter-genre")?.value || "",
@@ -1818,16 +1909,18 @@ function episodeCard(episode) {
   card.className = "ep-card";
   card.dataset.episode = episode.episode;
   const tiers = ["fhd", "hd", "sd"].filter((tier) => episode.hosts && episode.hosts[tier]).map((tier) => QUALITY_LABELS[tier]);
-  const animeLabel = `${(state.current && state.current.title) || "أنمي"} الحلقة ${episode.episode}`;
+  const isMov = isMovieEpisodeToken(episode.episode, state.current);
+  const epText = epLabelText(episode.episode, state.current);
+  const animeLabel = `${(state.current && state.current.title) || "أنمي"} ${epText}`;
   card.innerHTML = `
-    <div class="num">${epLabelHtml(episode.episode)}</div>
+    <div class="num">${epLabelHtml(episode.episode, state.current)}</div>
     <span class="watched-badge hidden">✓ تمت المشاهدة</span>
     <div class="hosts">${hostBadges(episode.hosts) || "لا سيرفرات"}</div>
     <div class="quality-tag">${tiers.length ? tiers.join(" · ") : "—"}</div>
     <div class="watch-progress"><i></i></div>
     <div class="watch-row">
-      <button class="watch-btn" type="button" aria-label="مشاهدة ${escapeHtml(animeLabel)}">مشاهدة</button>
-      <button class="ep-download" type="button" title="تنزيل الحلقة" aria-label="تحميل ${escapeHtml(animeLabel)}">تنزيل</button>
+      <button class="watch-btn" type="button" aria-label="مشاهدة ${escapeHtml(animeLabel)}">${isMov ? "مشاهدة الفيلم كامل" : "مشاهدة"}</button>
+      <button class="ep-download" type="button" title="${isMov ? "تنزيل الفيلم كامل" : "تنزيل الحلقة"}" aria-label="تحميل ${escapeHtml(animeLabel)}">تنزيل</button>
       <button class="watched-toggle" type="button" title="تحديد كمشاهد" aria-label="تحديد ${escapeHtml(animeLabel)} كمشاهد">☐ شوهدت</button>
     </div>`;
   card.querySelector(".watch-btn").addEventListener("click", (event) => {
@@ -1976,34 +2069,187 @@ function skeletonRowsHtml(n = 4) {
 
 function sortedHomeEpisodes() {
   const list = [...state.homeEpisodes];
-  const hasAnyDate = list.some((e) => episodeReleaseTimestamp(e) > 0);
-  if (hasAnyDate) {
-    list.sort((a, b) => episodeReleaseTimestamp(b) - episodeReleaseTimestamp(a));
-  }
+  list.sort((a, b) => episodeReleaseTimestamp(b) - episodeReleaseTimestamp(a));
   return list;
+}
+
+function episodeUniqueKey(entry) {
+  const ep = (entry && entry.episode) || {};
+  const an = (entry && entry.anime) || {};
+  if (ep.id !== undefined && ep.id !== null && String(ep.id) !== "") return `eid:${String(ep.id)}`;
+  return `ae:${String(an.anime_id || "")}|${String(ep.episode || "")}`;
+}
+
+function saveEpisodesFeedSnapshot() {
+  const feed = state.episodesFeed;
+  const scrollY = Math.max(0, Math.round(window.scrollY || 0));
+  feed.scrollY = scrollY;
+  try {
+    sessionStorage.setItem(EPISODES_STATE_KEY, JSON.stringify({
+      count: feed.items.length,
+      scrollY,
+    }));
+  } catch (error) {
+    /* ignore quota/private mode */
+  }
+}
+
+function loadEpisodesFeedSnapshot() {
+  try {
+    const raw = sessionStorage.getItem(EPISODES_STATE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function restoreEpisodesFeedScroll() {
+  const y = state.episodesFeed.scrollY || 0;
+  if (y <= 0) return;
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: y, behavior: "auto" });
+    });
+  });
+}
+
+function setupEpisodesObserver() {
+  if (state.episodesObserver) {
+    state.episodesObserver.disconnect();
+    state.episodesObserver = null;
+  }
+  const sentinel = $("episodes-sentinel");
+  if (!sentinel || typeof IntersectionObserver === "undefined") return;
+  state.episodesObserver = new IntersectionObserver(
+    (entries) => {
+      if (state.view !== "episodes") return;
+      if (entries.some((e) => e.isIntersecting)) {
+        loadMoreEpisodesBatch();
+      }
+    },
+    { root: null, rootMargin: "320px 0px", threshold: 0 }
+  );
+  state.episodesObserver.observe(sentinel);
+}
+
+async function loadMoreEpisodesBatch(opts = {}) {
+  const feed = state.episodesFeed;
+  if (feed.loading || !feed.hasMore) return;
+  if (!workerBase()) return;
+  feed.loading = true;
+  feed.error = "";
+  renderEpisodesPage();
+  const from = feed.nextFrom;
+  try {
+    const data = await api("/api/episodes", { from, limit: EPISODES_BATCH_SIZE });
+    const incoming = Array.isArray(data.episodes) ? data.episodes : [];
+    let added = 0;
+    incoming.forEach((entry) => {
+      const key = episodeUniqueKey(entry);
+      if (feed.seenIds.has(key)) return;
+      feed.seenIds.add(key);
+      feed.items.push(entry);
+      added += 1;
+    });
+    feed.items.sort((a, b) => episodeReleaseTimestamp(b) - episodeReleaseTimestamp(a));
+    feed.nextFrom = Number.isFinite(Number(data.next_from)) ? Number(data.next_from) : from + incoming.length;
+    feed.hasMore = Boolean(data.has_more) && incoming.length > 0 && added > 0;
+    feed.loadedOnce = true;
+    saveEpisodesFeedSnapshot();
+  } catch (error) {
+    feed.error = error.message || "تعذر تحميل الحلقات";
+    feed.loadedOnce = true;
+  } finally {
+    feed.loading = false;
+    renderEpisodesPage();
+    if (feed.restoreScrollPending) {
+      if (feed.items.length < feed.restoreTargetCount && feed.hasMore && !feed.error) {
+        setTimeout(() => loadMoreEpisodesBatch(), 50);
+      } else {
+        feed.restoreScrollPending = false;
+        restoreEpisodesFeedScroll();
+      }
+    } else if (state.view === "episodes" && feed.hasMore && !feed.error && !opts.noAutoChain) {
+      const sentinel = $("episodes-sentinel");
+      if (sentinel) {
+        const rect = sentinel.getBoundingClientRect();
+        if (rect.top < window.innerHeight + 240) {
+          setTimeout(() => loadMoreEpisodesBatch({ noAutoChain: true }), 80);
+        }
+      }
+    }
+  }
+}
+
+function initEpisodesFeed(opts = {}) {
+  const feed = state.episodesFeed;
+  setupEpisodesObserver();
+  if (feed.loadedOnce && feed.items.length > 0 && !opts.reset) {
+    renderEpisodesPage();
+    if (feed.scrollY > 0) restoreEpisodesFeedScroll();
+    return;
+  }
+  const snap = !opts.reset ? loadEpisodesFeedSnapshot() : null;
+  feed.items = [];
+  feed.seenIds = new Set();
+  feed.nextFrom = 0;
+  feed.hasMore = true;
+  feed.loading = false;
+  feed.loadedOnce = false;
+  feed.error = "";
+  if (snap && Number(snap.scrollY) > 0) {
+    feed.scrollY = Number(snap.scrollY) || 0;
+    feed.restoreTargetCount = Math.min(250, Math.max(EPISODES_BATCH_SIZE, Number(snap.count) || EPISODES_BATCH_SIZE));
+    feed.restoreScrollPending = true;
+  } else {
+    feed.scrollY = 0;
+    feed.restoreTargetCount = 0;
+    feed.restoreScrollPending = false;
+  }
+  renderEpisodesPage();
+  loadMoreEpisodesBatch();
 }
 
 function renderEpisodesPage() {
   const listEl = $("episodes-page-list");
   const countEl = $("episodes-page-count");
-  const moreWrap = $("episodes-more-wrap");
+  const loadingEl = $("episodes-loading");
+  const endEl = $("episodes-end");
+  const errBox = $("episodes-batch-error");
+  const errMsg = $("episodes-batch-error-msg");
   if (!listEl) return;
-  if (!state.homeLoaded) {
+
+  const feed = state.episodesFeed;
+  if (!feed.loadedOnce && feed.items.length === 0) {
     listEl.innerHTML = skeletonRowsHtml(8);
     if (countEl) countEl.textContent = "";
-    if (moreWrap) moreWrap.classList.add("hidden");
+    if (loadingEl) loadingEl.classList.add("hidden");
+    if (endEl) endEl.classList.add("hidden");
+    if (errBox) errBox.classList.add("hidden");
     return;
   }
-  const all = sortedHomeEpisodes();
-  const visible = all.slice(0, state.episodesPageShown || 20);
+
   listEl.innerHTML = "";
-  visible.forEach((entry) => listEl.appendChild(episodeRow(entry, true)));
-  if (!all.length) {
-    listEl.innerHTML = `<div class="state-box error"><p>لا توجد حلقات جديدة حالياً.</p><button type="button" class="ghost small home-retry">إعادة المحاولة</button></div>`;
-    document.querySelectorAll(".home-retry").forEach((btn) => btn.addEventListener("click", loadHome));
+  feed.items.forEach((entry) => listEl.appendChild(episodeRow(entry, true)));
+
+  if (!feed.items.length && !feed.loading) {
+    if (feed.error) {
+      listEl.innerHTML = `<div class="state-box error"><p>تعذر تحميل الحلقات: ${escapeHtml(feed.error)}</p><button type="button" class="ghost small" id="episodes-init-retry">إعادة المحاولة</button></div>`;
+      $("episodes-init-retry")?.addEventListener("click", () => initEpisodesFeed({ reset: true }));
+    } else {
+      listEl.innerHTML = `<div class="state-box"><p>لا توجد حلقات جديدة حالياً.</p></div>`;
+    }
   }
-  if (countEl) countEl.textContent = all.length ? `عرض ${visible.length} من ${all.length} حلقة` : "";
-  if (moreWrap) moreWrap.classList.toggle("hidden", visible.length >= all.length);
+  if (countEl) countEl.textContent = feed.items.length ? `${feed.items.length} حلقة` : "";
+  if (loadingEl) loadingEl.classList.toggle("hidden", !(feed.loading && feed.items.length > 0));
+  if (errBox) {
+    const showBatchErr = Boolean(feed.error && feed.items.length > 0);
+    errBox.classList.toggle("hidden", !showBatchErr);
+    if (showBatchErr && errMsg) errMsg.textContent = `تعذر تحميل الدفعة التالية: ${feed.error}`;
+  }
+  if (endEl) endEl.classList.toggle("hidden", feed.hasMore || feed.loading || feed.items.length === 0 || Boolean(feed.error));
 }
 
 function renderHomeLists() {
@@ -2544,7 +2790,7 @@ function setView(view, opts = {}) {
   });
   if (next === "favorites") renderFavorites();
   if (next === "continue") renderContinueWatching();
-  if (next === "episodes") renderEpisodesPage();
+  if (next === "episodes") initEpisodesFeed();
   if (!opts.skipHistory) {
     if (next === "favorites" || next === "continue" || next === "episodes") pushUrlState({ view: next });
     else pushUrlState({});
@@ -2719,20 +2965,26 @@ function wire() {
   });
   $("episodes-all-btn")?.addEventListener("click", (event) => {
     event.preventDefault();
-    state.episodesPageShown = 20;
     setSearchingMode(false);
     $("search-section")?.classList.add("hidden");
     setView("episodes");
-    window.scrollTo({ top: 0, behavior: "smooth" });
   });
   $("episodes-back-btn")?.addEventListener("click", (event) => {
     event.preventDefault();
     goHome();
   });
-  $("episodes-more")?.addEventListener("click", () => {
-    state.episodesPageShown = (state.episodesPageShown || 20) + 20;
-    renderEpisodesPage();
+  $("episodes-batch-retry")?.addEventListener("click", () => {
+    loadMoreEpisodesBatch();
   });
+  window.addEventListener("scroll", () => {
+    if (state.view !== "episodes" || state.player) return;
+    if (window.scrollY > 0) saveEpisodesFeedSnapshot();
+    const feed = state.episodesFeed;
+    if (!feed.loading && feed.hasMore && !feed.error) {
+      const distBottom = document.documentElement.scrollHeight - (window.scrollY + window.innerHeight);
+      if (distBottom < 420) loadMoreEpisodesBatch();
+    }
+  }, { passive: true });
   $("hero-prev")?.addEventListener("click", () => {
     goHeroSlide(state.heroIndex - 1);
   });
@@ -2748,6 +3000,7 @@ function wire() {
     let lockedAxis = null;
     heroSec.addEventListener("touchstart", (event) => {
       if (state.heroSlides.length < 5 || !event.touches || !event.touches[0]) return;
+      if (event.target && event.target.closest && event.target.closest("button, a")) return;
       startX = event.touches[0].clientX;
       startY = event.touches[0].clientY;
       lastDx = 0;
@@ -2759,24 +3012,26 @@ function wire() {
       const dx = event.touches[0].clientX - startX;
       const dy = event.touches[0].clientY - startY;
       if (!lockedAxis) {
-        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) return;
         lockedAxis = Math.abs(dx) >= Math.abs(dy) ? "x" : "y";
       }
       if (lockedAxis !== "x") return;
+      if (event.cancelable) event.preventDefault();
       lastDx = dx;
       const track = $("hero-track");
       if (track) {
+        const w = heroSec.getBoundingClientRect().width || 1;
         track.classList.add("is-dragging");
-        // Track is RTL: slide N offset is +N*100%; dragging right (+dx) reveals slide N+1 on the left.
-        track.style.transform = `translate3d(calc(${state.heroIndex * 100}% + ${dx}px), 0, 0)`;
+        // Track is RTL: slide N sits at +N*width; dragging right (+dx) pulls slide N+1 in from the left.
+        track.style.transform = `translate3d(${state.heroIndex * w + dx}px, 0, 0)`;
       }
-    }, { passive: true });
+    }, { passive: false });
     const endDrag = () => {
       if (!dragging) return;
       dragging = false;
       const track = $("hero-track");
       if (track) track.classList.remove("is-dragging");
-      if (lockedAxis === "x" && Math.abs(lastDx) > 48) {
+      if (lockedAxis === "x" && Math.abs(lastDx) > 40) {
         goHeroSlide(lastDx > 0 ? state.heroIndex + 1 : state.heroIndex - 1, true);
       } else {
         goHeroSlide(state.heroIndex, true);

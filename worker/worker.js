@@ -219,11 +219,12 @@ function shapeEpisode(episode) {
     marked: obj.MarkedAs || "",
     hosts: {
       fhd: Boolean(obj.GDFhdQ || obj.FRFhdQ),
-      hd: Boolean(obj.GDLink || obj.FRLink || obj.MALink),
+      hd: Boolean(obj.GDLink || obj.FRLink || obj.MALink || obj.OKLink),
       sd: Boolean(obj.FRLowQ),
       drive: Boolean(obj.GDLink || obj.GDFhdQ),
       mediafire: Boolean(obj.FRLink || obj.FRFhdQ || obj.FRLowQ),
       mega: Boolean(obj.MALink),
+      ok: Boolean(obj.OKLink),
     },
   };
 }
@@ -765,6 +766,9 @@ async function resolvePixeldrain(link) {
     headers: { "User-Agent": UA, Range: "bytes=0-0", Referer: "https://pixeldrain.com/" },
   });
   try {
+    if (resp.status === 403) {
+      return { host: "pixeldrain", url, size: null, referer: "https://pixeldrain.com/", direct: true };
+    }
     if (![200, 206].includes(resp.status)) throw new Error(`pixeldrain HTTP ${resp.status}`);
     const ctype = (resp.headers.get("Content-Type") || "").toLowerCase();
     if (ctype.includes("text/html") || ctype.includes("application/json")) {
@@ -775,7 +779,7 @@ async function resolvePixeldrain(link) {
       const len = resp.headers.get("Content-Length");
       if (len && /^\d+$/.test(len)) size = parseInt(len, 10);
     }
-    return { host: "pixeldrain", url, size, referer: "https://pixeldrain.com/" };
+    return { host: "pixeldrain", url, size, referer: "https://pixeldrain.com/", direct: false };
   } finally {
     if (resp.body) resp.body.cancel().catch(() => undefined);
   }
@@ -1129,12 +1133,18 @@ async function resolveAwEpisode(animeId, episode, quality) {
 async function resolveAwForAnimeify(title, episode, quality) {
   const docIds = await findAwMatches(title, 3);
   if (!docIds.length) throw new Error(`animewitcher no matching title found for ${JSON.stringify(title)}`);
+  const epCandidates = [String(episode)];
+  if (["0", "00", "movie", "full"].includes(String(episode).trim().toLowerCase()) && !epCandidates.includes("1")) {
+    epCandidates.push("1");
+  }
   let lastErr = null;
   for (const docId of docIds) {
-    try {
-      return await resolveAwEpisode(docId, episode, quality);
-    } catch (exc) {
-      lastErr = exc;
+    for (const epCand of epCandidates) {
+      try {
+        return await resolveAwEpisode(docId, epCand, quality);
+      } catch (exc) {
+        lastErr = exc;
+      }
     }
   }
   throw lastErr || new Error(`animewitcher failed for ${JSON.stringify(title)}`);
@@ -1325,17 +1335,52 @@ function filterAndSortNewAnime(items, limit = 20) {
   return source.slice(0, limit).map((entry) => entry.item);
 }
 
+function episodeReleaseSortKey(entry) {
+  const ep = entry && entry.episode;
+  const raw = String((ep && ep.released) || "").trim();
+  const ts = raw && !/^new$/i.test(raw) ? Date.parse(raw) : NaN;
+  if (!Number.isNaN(ts)) return ts;
+  const eid = parseFloat(String((ep && ep.id) || ""));
+  return Number.isFinite(eid) ? eid : 0;
+}
+
+function shapeLatestEpisodeRows(rows) {
+  const shaped = (Array.isArray(rows) ? rows : []).map((entry) => {
+    const epRaw = (entry && entry.Episode) || {};
+    const episode = shapeEpisode(epRaw);
+    episode.id = String(epRaw.eId || "");
+    return { anime: shapeAnime((entry && entry.Anime) || {}), episode };
+  });
+  shaped.sort((a, b) => episodeReleaseSortKey(b) - episodeReleaseSortKey(a));
+  return shaped;
+}
+
+async function handleEpisodes(url) {
+  const rawFrom = parseInt(url.searchParams.get("from") || "0", 10);
+  const from = Number.isFinite(rawFrom) && rawFrom >= 0 ? rawFrom : 0;
+  try {
+    const rows = await animeify.latestEpisodes(from);
+    const list = Array.isArray(rows) ? rows : [];
+    const episodes = shapeLatestEpisodeRows(list);
+    return jsonResponse({
+      episodes,
+      from,
+      count: episodes.length,
+      next_from: from + list.length,
+      has_more: list.length >= 25,
+    });
+  } catch (exc) {
+    return jsonResponse({ error: errorText(exc), episodes: [], from, count: 0, has_more: false }, 502);
+  }
+}
+
 async function handleHome() {
   const errors = {};
   let newEpisodes = [];
   let newAnime = [];
   try {
-    const rows = await animeify.latestEpisodes();
-    newEpisodes = rows.map((entry) => {
-      const episode = shapeEpisode(entry.Episode || {});
-      episode.id = (entry.Episode || {}).eId;
-      return { anime: shapeAnime(entry.Anime || {}), episode };
-    });
+    const rows = await animeify.latestEpisodes(0);
+    newEpisodes = shapeLatestEpisodeRows(rows);
   } catch (exc) {
     errors.new_episodes = errorText(exc);
   }
@@ -1814,10 +1859,26 @@ async function handleAnime(url) {
     if (shapedInfo.synopsis) payload.synopsis = shapedInfo.synopsis;
     if (shapedInfo.episodes) payload.episodes_total = shapedInfo.episodes;
   }
+  if (!payload.synopsis && !isAw && title) {
+    try {
+      const awId = await findAwMatch(title).catch(() => null);
+      if (awId) {
+        const awInfo = await awAnimeDetails(awId).catch(() => null);
+        if (awInfo) {
+          const info = awInfo.details && typeof awInfo.details === "object" ? awInfo.details : {};
+          const awStory = String(awInfo.story || awInfo.description || awInfo.overview || info.story || info.description || "").trim();
+          if (awStory) payload.synopsis = awStory;
+        }
+      }
+    } catch (exc) {
+      /* fall through to AniList */
+    }
+  }
   if (!payload.synopsis && url.searchParams.get("synopsis") !== "0") {
     const anilistStory = await fetchAnilistSynopsis(title);
     if (anilistStory) payload.synopsis = anilistStory;
   }
+  if (payload.type === "فيلم") payload.is_movie = true;
   return jsonResponse(payload);
 }
 
@@ -1859,17 +1920,24 @@ async function handleRelated(url) {
   return jsonResponse({ anime_id: animeId, relation_id: relationId, related, count: related.length });
 }
 
+function isMovieToken(ep) {
+  const s = String(ep ?? "").trim().toLowerCase();
+  return s === "movie" || s === "full" || s === "فيلم";
+}
+
 async function resolveEpisodeStream(url) {
   const animeId = (url.searchParams.get("animeId") || "").trim();
-  const episode = asciiDigits(url.searchParams.get("episode") || "").trim();
+  const rawEpisode = asciiDigits(url.searchParams.get("episode") || "").trim();
   const quality = normaliseQuality(url.searchParams.get("quality") || "fhd");
   const forceAlt = url.searchParams.get("alt") === "1";
   let title = (url.searchParams.get("title") || "").trim();
-  if (!animeId || !episode) {
+  if (!animeId || !rawEpisode) {
     const err = new Error("animeId and episode are required");
     err.status = 400;
     throw err;
   }
+  const movieRequested = isMovieToken(rawEpisode);
+  const episode = movieRequested ? (isAwId(animeId) ? "1" : "0") : rawEpisode;
   if (isAwId(animeId)) {
     let awErr = null;
     if (!forceAlt) {
@@ -1895,7 +1963,13 @@ async function resolveEpisodeStream(url) {
           .slice(0, 3);
         for (const hit of ranked) {
           const rows = await animeify.episodes(hit.AnimeId).catch(() => []);
-          const row = (rows || []).find((r) => episodeMatches(r.Episode, episode));
+          const row = (rows || []).find(
+            (r) =>
+              episodeMatches(r.Episode, episode) ||
+              ((movieRequested || episode === "1") &&
+                episodeMatches(r.Episode, "0") &&
+                (String(r.Type || "").toUpperCase() === "MOVIE" || rows.length === 1))
+          );
           if (!row) continue;
           try {
             const { info, attempts } = await resolveAnimeifyRow(row, quality);
@@ -1908,6 +1982,14 @@ async function resolveEpisodeStream(url) {
         /* keep original awErr */
       }
     }
+    if (forceAlt) {
+      try {
+        const { info, attempts } = await resolveAwEpisode(animeId, episode, quality);
+        return { info, attempts, title };
+      } catch (exc) {
+        awErr = exc;
+      }
+    }
     const err = awErr instanceof Error ? awErr : new Error(forceAlt ? "لا يوجد سيرفر بديل متاح في Animeify" : errorText(awErr));
     if (!err.status) err.status = 502;
     throw err;
@@ -1916,7 +1998,12 @@ async function resolveEpisodeStream(url) {
   if (!forceAlt) {
     try {
       const rows = await animeify.episodes(animeId);
-      const row = (rows || []).find((r) => episodeMatches(r.Episode, episode));
+      const row = (rows || []).find(
+        (r) =>
+          episodeMatches(r.Episode, episode) ||
+          (movieRequested && rows.length === 1) ||
+          (episode === "0" && episodeMatches(r.Episode, "1") && rows.length === 1)
+      );
       if (row) {
         const { info, attempts } = await resolveAnimeifyRow(row, quality);
         return { info, attempts, title };
@@ -1928,9 +2015,8 @@ async function resolveEpisodeStream(url) {
   }
   if (!title) {
     try {
-      const rows = await animeify.search(animeId[0] === "x" ? animeId.slice(1) : animeId);
-      const hit = (rows || []).find((r) => r.AnimeId === animeId);
-      if (hit) title = hit.EN_Title || "";
+      const hit = await findAnimeRaw(animeId, "").catch(() => null);
+      if (hit && hit.EN_Title) title = hit.EN_Title;
     } catch (exc) {
       /* title stays empty; AW match may still find it */
     }
@@ -1983,6 +2069,12 @@ async function proxyDirect(info, request) {
   const range = request.headers.get("Range");
   if (range) headers.Range = range;
   const upstream = await timedFetch(info.url, { headers });
+  if (info.host === "pixeldrain" && upstream.status === 403) {
+    return new Response(null, {
+      status: 302,
+      headers: withCors({ Location: info.url, "Cache-Control": "no-store" }),
+    });
+  }
   if (![200, 206].includes(upstream.status)) {
     const body = await upstream.text().catch(() => "");
     return jsonResponse({ error: `${info.host} returned HTTP ${upstream.status}`, detail: body.slice(0, 200) }, 502);
@@ -2119,6 +2211,14 @@ async function proxyMega(info, request) {
   return new Response(stream, { status: range ? 206 : 200, headers: outHeaders });
 }
 
+function redirectToDirect(info, isDownload) {
+  const target = isDownload && !info.url.includes("?") ? `${info.url}?download` : info.url;
+  return new Response(null, {
+    status: 302,
+    headers: withCors({ Location: target, "Cache-Control": "no-store" }),
+  });
+}
+
 async function handleWatch(url, request, ctx) {
   let resolved;
   try {
@@ -2127,9 +2227,58 @@ async function handleWatch(url, request, ctx) {
     return jsonResponse({ error: errorText(exc) }, exc.status || 502);
   }
   const { info } = resolved;
+  const isDownload = url.searchParams.get("download") === "1";
+  if (info.host === "pixeldrain" && info.direct) {
+    return redirectToDirect(info, isDownload);
+  }
   try {
-    const resp = info.host === "mega" ? await proxyMega(info, request) : await proxyDirect(info, request);
-    if (url.searchParams.get("download") === "1" && (resp.status === 200 || resp.status === 206)) {
+    let resp = info.host === "mega" ? await proxyMega(info, request) : await proxyDirect(info, request);
+    const animeId = (url.searchParams.get("animeId") || "").trim();
+    const forceAlt = url.searchParams.get("alt") === "1";
+    if (info.host === "mega" && resp.status === 502) {
+      let errCode = "";
+      try {
+        const cloned = await resp.clone().json();
+        errCode = cloned && cloned.code ? String(cloned.code) : "";
+      } catch (exc) {
+        errCode = "";
+      }
+      if (errCode === "BANDWIDTH_LIMIT") {
+        const rawEp = asciiDigits(url.searchParams.get("episode") || "").trim();
+        const fbQuality = normaliseQuality(url.searchParams.get("quality") || "fhd");
+        if (isAwId(animeId)) {
+          const fbEp = isMovieToken(rawEp) ? "1" : rawEp;
+          try {
+            const fb = await resolveAwEpisode(animeId, fbEp, fbQuality);
+            if (fb.info.host === "pixeldrain" && fb.info.direct) {
+              return redirectToDirect(fb.info, isDownload);
+            }
+            resp = fb.info.host === "mega" ? await proxyMega(fb.info, request) : await proxyDirect(fb.info, request);
+          } catch (exc) {
+            /* keep original Mega bandwidth error */
+          }
+        } else if (!forceAlt) {
+          let fbTitle = (url.searchParams.get("title") || resolved.title || "").trim();
+          if (!fbTitle) {
+            const hit = await findAnimeRaw(animeId, "").catch(() => null);
+            if (hit && hit.EN_Title) fbTitle = hit.EN_Title;
+          }
+          const fbEp = isMovieToken(rawEp) ? "1" : rawEp;
+          if (fbTitle) {
+            try {
+              const fb = await resolveAwForAnimeify(fbTitle, fbEp, fbQuality);
+              if (fb.info.host === "pixeldrain" && fb.info.direct) {
+                return redirectToDirect(fb.info, isDownload);
+              }
+              resp = fb.info.host === "mega" ? await proxyMega(fb.info, request) : await proxyDirect(fb.info, request);
+            } catch (exc) {
+              /* keep original Mega bandwidth error */
+            }
+          }
+        }
+      }
+    }
+    if (isDownload && (resp.status === 200 || resp.status === 206)) {
       const rawTitle = (url.searchParams.get("title") || "Rokanime").replace(/[\\/:*?"<>|]+/g, " ").trim() || "Rokanime";
       const rawEp = (url.searchParams.get("episode") || "1").replace(/[\\/:*?"<>|]+/g, "").trim() || "1";
       const asciiEp = rawEp.replace(/[^A-Za-z0-9._-]/g, "") || "1";
@@ -2160,6 +2309,7 @@ export default {
     try {
       if (path === "/healthz") return await handleHealthz();
       if (path === "/api/home") return await handleHome();
+      if (path === "/api/episodes") return await handleEpisodes(url);
       if (path === "/api/search") return await handleSearch(url);
       if (path === "/api/recommend") return await handleRecommend(url);
       if (path === "/api/anime") return await handleAnime(url);

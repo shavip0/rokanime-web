@@ -73,9 +73,13 @@
     <section id="hero-section" class="hero home-section hidden" aria-label="اختيار مميز">
       <div id="hero-track" class="hero-track"></div>
       <div class="hero-controls">
-        <button id="hero-prev" type="button" class="hero-nav hero-prev" aria-label="الشريحة السابقة">›</button>
+        <button id="hero-prev" type="button" class="hero-nav hero-prev" aria-label="الشريحة السابقة" title="السابق">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+        </button>
         <div id="hero-dots" class="hero-dots" role="tablist" aria-label="شرائح الاختيار المميز"></div>
-        <button id="hero-next" type="button" class="hero-nav hero-next" aria-label="الشريحة التالية">‹</button>
+        <button id="hero-next" type="button" class="hero-nav hero-next" aria-label="الشريحة التالية" title="التالي">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+        </button>
       </div>
     </section>
 
@@ -96,9 +100,16 @@
         <span id="episodes-page-count" class="muted"></span>
       </div>
       <div id="episodes-page-list" class="episodes"></div>
-      <div id="episodes-more-wrap" class="more-wrap hidden">
-        <button id="episodes-more" type="button" class="ghost">تحميل المزيد</button>
+      <div id="episodes-loading" class="episodes-loading hidden" aria-live="polite">
+        <div class="spinner small" aria-hidden="true"></div>
+        <span>جارٍ تحميل المزيد من الحلقات…</span>
       </div>
+      <div id="episodes-batch-error" class="state-box error hidden">
+        <p id="episodes-batch-error-msg">تعذر تحميل الدفعة التالية.</p>
+        <button id="episodes-batch-retry" type="button" class="ghost small">إعادة المحاولة</button>
+      </div>
+      <p id="episodes-end" class="episodes-end hidden">وصلت لنهاية الحلقات</p>
+      <div id="episodes-sentinel" class="episodes-sentinel" aria-hidden="true"></div>
     </section>
 
     <section id="anime-section" class="section home-section">
@@ -289,13 +300,16 @@
         <p id="player-meta" class="muted"></p>
       </div>
       <div class="player-top-bar">
-        <button id="player-fullscreen" type="button" class="player-ctrl-btn player-ctrl-sq" title="ملء الشاشة" aria-label="ملء الشاشة">⛶</button>
+        <button id="player-fullscreen" type="button" class="player-ctrl-btn player-ctrl-fs" title="ملء الشاشة" aria-label="ملء الشاشة">⛶</button>
         <button id="player-anime" type="button" class="player-ctrl-btn player-ctrl-mid" title="صفحة الأنمي">صفحة الأنمي</button>
-        <button id="player-close" type="button" class="player-ctrl-btn player-ctrl-sq player-ctrl-close" title="إغلاق" aria-label="إغلاق">×</button>
+        <button id="player-close" type="button" class="player-ctrl-btn player-ctrl-close" title="إغلاق" aria-label="إغلاق">×</button>
       </div>
       <div class="player-stage">
         <video id="player-video" playsinline webkit-playsinline controls preload="metadata"></video>
-        <button id="player-fs-float" type="button" class="player-fs-float" aria-label="تصغير / خروج من ملء الشاشة" title="خروج من ملء الشاشة">✕</button>
+        <button id="player-fs-float" type="button" class="player-fs-float" aria-label="ملء الشاشة" title="ملء الشاشة">
+          <svg class="fs-ico-expand" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+          <svg class="fs-ico-collapse" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
         <div id="player-overlay" class="player-overlay hidden">
           <div id="player-spinner" class="spinner" aria-hidden="true"></div>
           <p id="player-overlay-msg" class="player-overlay-msg">جارٍ تحميل الفيديو…</p>
