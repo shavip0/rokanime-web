@@ -1708,6 +1708,43 @@ function normSearchTitle(text) {
     .trim();
 }
 
+function stripHtmlText(value) {
+  return String(value || "")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function fetchAnilistSynopsis(title) {
+  const cleanTitle = String(title || "").trim();
+  if (!cleanTitle || cleanTitle.length < 2) return "";
+  try {
+    const query = `query ($search: String) { Media(search: $search, type: ANIME) { description(asHtml: false) } }`;
+    const res = await timedFetch(
+      "https://graphql.anilist.co",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ query, variables: { search: cleanTitle } }),
+      },
+      4000
+    );
+    if (!res || !res.ok) return "";
+    const json = await res.json();
+    const desc = json && json.data && json.data.Media ? json.data.Media.description : "";
+    const clean = stripHtmlText(desc);
+    return clean.length > 600 ? clean.slice(0, 597).trimEnd() + "…" : clean;
+  } catch (exc) {
+    return "";
+  }
+}
+
 async function handleAnime(url) {
   const animeId = (url.searchParams.get("id") || "").trim();
   let source = (url.searchParams.get("source") || "").trim().toLowerCase();
@@ -1775,6 +1812,10 @@ async function handleAnime(url) {
     if (shapedInfo.genres) payload.genres = shapedInfo.genres;
     if (shapedInfo.synopsis) payload.synopsis = shapedInfo.synopsis;
     if (shapedInfo.episodes) payload.episodes_total = shapedInfo.episodes;
+  }
+  if (!payload.synopsis && url.searchParams.get("synopsis") !== "0") {
+    const anilistStory = await fetchAnilistSynopsis(title);
+    if (anilistStory) payload.synopsis = anilistStory;
   }
   return jsonResponse(payload);
 }

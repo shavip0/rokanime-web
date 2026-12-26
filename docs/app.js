@@ -1424,10 +1424,12 @@ async function loadHome() {
       episodesList.innerHTML = `<div class="state-box error"><p>تعذر تحميل الحلقات الجديدة.</p><button type="button" class="ghost small home-retry">إعادة المحاولة</button></div>`;
     }
     animeGrid.innerHTML = "";
-    (data.new_anime || []).forEach((item) => animeGrid.appendChild(animeCard(item)));
-    if (!(data.new_anime || []).length) {
+    const newAnimeList = data.new_anime || [];
+    newAnimeList.forEach((item) => animeGrid.appendChild(animeCard(item)));
+    if (!newAnimeList.length) {
       animeGrid.innerHTML = `<div class="state-box error"><p>تعذر تحميل الأنميات الجديدة.</p><button type="button" class="ghost small home-retry">إعادة المحاولة</button></div>`;
     }
+    renderHeroAndTopRated(newAnimeList);
     document.querySelectorAll(".home-retry").forEach((btn) => btn.addEventListener("click", loadHome));
     if (data.errors && Object.keys(data.errors).length) console.warn("home errors", data.errors);
   } catch (error) {
@@ -1435,6 +1437,72 @@ async function loadHome() {
     if (episodesList) episodesList.innerHTML = errHtml;
     if (animeGrid) animeGrid.innerHTML = "";
     document.querySelectorAll(".home-retry").forEach((btn) => btn.addEventListener("click", loadHome));
+  }
+}
+
+function renderHeroAndTopRated(items) {
+  const list = Array.isArray(items) ? items.filter((x) => x && x.anime_id) : [];
+  const scored = list
+    .map((item) => ({ item, score: parseFloat(formatScore(item.score)) || 0 }))
+    .sort((a, b) => b.score - a.score);
+
+  const heroSec = $("hero-section");
+  const featured = scored.find((x) => x.item.thumbnail) || scored[0];
+  if (heroSec && featured) {
+    const item = featured.item;
+    const bg = $("hero-bg");
+    const art = $("hero-art");
+    if (bg) {
+      bg.style.backgroundImage = item.thumbnail
+        ? `url('${String(item.thumbnail).replace(/'/g, "%27")}')`
+        : "";
+    }
+    if (art) {
+      art.style.backgroundImage = item.thumbnail
+        ? `url('${String(item.thumbnail).replace(/'/g, "%27")}')`
+        : "";
+      art.classList.toggle("hidden", !item.thumbnail);
+    }
+    const titleEl = $("hero-title");
+    if (titleEl) titleEl.textContent = item.title || item.anime_id;
+    const badgesEl = $("hero-badges");
+    if (badgesEl) {
+      const scoreText = formatScore(item.score);
+      const airedText = formatAiredAr(item.aired);
+      const parts = [];
+      if (scoreText) parts.push(`<span class="meta-badge score">★ ${escapeHtml(scoreText)}</span>`);
+      if (airedText) parts.push(`<span class="meta-badge">${escapeHtml(airedText)}</span>`);
+      if (item.type) parts.push(`<span class="meta-badge">${escapeHtml(formatTypeAr(item.type))}</span>`);
+      if (item.episodes) parts.push(`<span class="meta-badge">${escapeHtml(String(item.episodes))} حلقة</span>`);
+      badgesEl.innerHTML = parts.join("");
+    }
+    const genresEl = $("hero-genres");
+    if (genresEl) genresEl.textContent = formatGenresAr(item.genres, 4);
+    const watchBtn = $("hero-watch");
+    if (watchBtn) watchBtn.onclick = () => openAnime(item);
+    const trailerBtn = $("hero-trailer");
+    if (trailerBtn) {
+      trailerBtn.onclick = async () => {
+        await openAnime(item);
+        loadTrailer(true);
+      };
+    }
+    heroSec.classList.remove("hidden");
+  } else if (heroSec) {
+    heroSec.classList.add("hidden");
+  }
+
+  const topSec = $("top-rated-section");
+  const topGrid = $("top-rated-grid");
+  if (topSec && topGrid) {
+    const topItems = scored.filter((x) => x.score > 0).slice(0, 12).map((x) => x.item);
+    topGrid.innerHTML = "";
+    if (topItems.length >= 3) {
+      topItems.forEach((item) => topGrid.appendChild(animeCard(item)));
+      topSec.classList.remove("hidden");
+    } else {
+      topSec.classList.add("hidden");
+    }
   }
 }
 
@@ -1949,6 +2017,48 @@ function wire() {
   $("info-modal")?.addEventListener("click", (event) => {
     if (event.target === $("info-modal")) $("info-modal").classList.add("hidden");
   });
+  const setBottomActive = (key) => {
+    document.querySelectorAll("[data-bnav]").forEach((el) => {
+      el.classList.toggle("active", el.dataset.bnav === key);
+    });
+  };
+  document.querySelectorAll("[data-bnav]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      const action = btn.dataset.bnav;
+      setBottomActive(action);
+      if (action === "home") {
+        goHome();
+      } else if (action === "search") {
+        if (state.player) closePlayer({ skipHistory: true });
+        if ($("modal") && !$("modal").classList.contains("hidden")) closeModal({ skipHistory: true });
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        setTimeout(() => $("search-input")?.focus(), 200);
+      } else if (action === "favorites" || action === "continue") {
+        const targetId = action === "favorites" ? "favorites-section" : "continue-section";
+        if (state.player) closePlayer({ skipHistory: true });
+        if ($("modal") && !$("modal").classList.contains("hidden")) closeModal({ skipHistory: true });
+        if (document.body.classList.contains("searching")) {
+          if ($("search-input")) $("search-input").value = "";
+          if ($("filter-genre")) $("filter-genre").value = "";
+          if ($("filter-year")) $("filter-year").value = "";
+          runSearch("", "", "", { skipHistory: true });
+        }
+        const el = $(targetId);
+        if (!el || el.classList.contains("hidden")) {
+          toast(action === "favorites" ? "المفضلة فارغة حالياً" : "لا توجد حلقات في متابعة المشاهدة بعد");
+          return;
+        }
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    })
+  );
+  const jumpTop = $("jump-top");
+  if (jumpTop) {
+    const syncTop = () => jumpTop.classList.toggle("hidden", window.scrollY <= 440);
+    window.addEventListener("scroll", syncTop, { passive: true });
+    jumpTop.addEventListener("click", () => window.scrollTo({ top: 0, behavior: "smooth" }));
+    syncTop();
+  }
   window.addEventListener("popstate", () => applyUrlFromLocation());
   $("settings-toggle")?.addEventListener("click", () => openSettings(!state.settingsOpen));
   $("settings-close")?.addEventListener("click", () => openSettings(false));

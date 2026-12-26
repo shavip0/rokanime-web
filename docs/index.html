@@ -14,6 +14,9 @@
   <link rel="icon" type="image/svg+xml" href="./rokanime-icon.svg">
   <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700;800&display=swap">
   <link rel="stylesheet" href="./style.css">
 </head>
 <body>
@@ -73,6 +76,23 @@
       </div>
     </section>
 
+    <section id="hero-section" class="hero home-section hidden" aria-label="عرض مميز">
+      <div id="hero-bg" class="hero-bg" aria-hidden="true"></div>
+      <div class="hero-inner">
+        <div class="hero-copy">
+          <span class="hero-kicker">اختيار مميز</span>
+          <h2 id="hero-title" dir="auto">…</h2>
+          <div id="hero-badges" class="modal-badges"></div>
+          <p id="hero-genres" class="hero-genres"></p>
+          <div class="hero-actions">
+            <button id="hero-watch" type="button" class="primary">مشاهدة / تفاصيل</button>
+            <button id="hero-trailer" type="button" class="ghost">▶ تريلر</button>
+          </div>
+        </div>
+        <div id="hero-art" class="hero-art" aria-hidden="true"></div>
+      </div>
+    </section>
+
     <section id="continue-section" class="section home-section hidden">
       <div class="section-head">
         <h2>متابعة المشاهدة</h2>
@@ -95,6 +115,14 @@
         <span id="favorites-count" class="muted"></span>
       </div>
       <div id="favorites-grid" class="grid row-scroll"></div>
+    </section>
+
+    <section id="top-rated-section" class="section home-section hidden">
+      <div class="section-head">
+        <h2>الأعلى تقييماً</h2>
+        <span class="muted">من الأنميات المتاحة</span>
+      </div>
+      <div id="top-rated-grid" class="grid row-scroll"></div>
     </section>
 
     <section id="episodes-section" class="section home-section">
@@ -226,6 +254,27 @@
       <div id="download-quality-options" class="dl-quality-grid"></div>
     </div>
   </div>
+
+  <nav class="bottom-nav" aria-label="تنقل الجوال">
+    <button type="button" class="bottom-nav-btn active" data-bnav="home">
+      <span class="bnav-ico" aria-hidden="true">⌂</span>
+      <span>الرئيسية</span>
+    </button>
+    <button type="button" class="bottom-nav-btn" data-bnav="search">
+      <span class="bnav-ico" aria-hidden="true">⌕</span>
+      <span>البحث</span>
+    </button>
+    <button type="button" class="bottom-nav-btn" data-bnav="favorites">
+      <span class="bnav-ico" aria-hidden="true">★</span>
+      <span>المفضلة</span>
+    </button>
+    <button type="button" class="bottom-nav-btn" data-bnav="continue">
+      <span class="bnav-ico" aria-hidden="true">▶</span>
+      <span>المتابعة</span>
+    </button>
+  </nav>
+
+  <button id="jump-top" type="button" class="jump-top hidden" aria-label="العودة للأعلى" title="العودة للأعلى">↑</button>
 
   <div id="toast" class="toast"></div>
 
