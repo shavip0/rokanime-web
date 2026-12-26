@@ -2420,9 +2420,21 @@ async function proxyMega(info, request) {
   return new Response(stream, { status: range ? 206 : 200, headers: outHeaders });
 }
 
-function redirectToDirect(info, isDownload) {
+function redirectToDirect(info, isDownload, request) {
   let target = info.url;
-  if (isDownload) {
+  const pdMatch = info.host === "pixeldrain"
+    ? String(info.url || "").match(/pixeldrain\.com\/api\/file\/([A-Za-z0-9_-]+)/i)
+    : null;
+  const isBrowserNav = Boolean(
+    request &&
+      request.headers &&
+      (request.headers.get("Sec-Fetch-Site") || /\btext\/html\b/i.test(request.headers.get("Accept") || ""))
+  );
+  if (isDownload && pdMatch && isBrowserNav) {
+    // Pixeldrain blocks direct /api/file/* requests carrying Sec-Fetch-Site: cross-site with 403 hotlink_detected.
+    // Sending browsers to /u/<id> opens cleanly (200) and downloads same-origin at full speed.
+    target = `https://pixeldrain.com/u/${pdMatch[1]}`;
+  } else if (isDownload) {
     try {
       const parsed = new URL(info.url);
       if (!parsed.searchParams.has("download")) parsed.searchParams.set("download", "");
@@ -2433,7 +2445,11 @@ function redirectToDirect(info, isDownload) {
   }
   return new Response(null, {
     status: 302,
-    headers: withCors({ Location: target, "Cache-Control": "no-store" }),
+    headers: withCors({
+      Location: target,
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer",
+    }),
   });
 }
 
@@ -2493,7 +2509,7 @@ async function handleWatch(url, request, ctx) {
     }
   }
   if (activeInfo.host === "pixeldrain" && activeInfo.direct) {
-    return redirectToDirect(activeInfo, isDownload);
+    return redirectToDirect(activeInfo, isDownload, request);
   }
   try {
     let resp = activeInfo.host === "mega" ? await proxyMega(activeInfo, request) : await proxyDirect(activeInfo, request);
@@ -2513,7 +2529,7 @@ async function handleWatch(url, request, ctx) {
           try {
             const fb = await resolveAwEpisode(animeId, fbEp, fbQuality);
             if (fb.info.host === "pixeldrain" && fb.info.direct) {
-              return redirectToDirect(fb.info, isDownload);
+              return redirectToDirect(fb.info, isDownload, request);
             }
             resp = fb.info.host === "mega" ? await proxyMega(fb.info, request) : await proxyDirect(fb.info, request);
           } catch (exc) {
@@ -2530,7 +2546,7 @@ async function handleWatch(url, request, ctx) {
             try {
               const fb = await resolveAwForAnimeify(fbTitle, fbEp, fbQuality);
               if (fb.info.host === "pixeldrain" && fb.info.direct) {
-                return redirectToDirect(fb.info, isDownload);
+                return redirectToDirect(fb.info, isDownload, request);
               }
               resp = fb.info.host === "mega" ? await proxyMega(fb.info, request) : await proxyDirect(fb.info, request);
             } catch (exc) {

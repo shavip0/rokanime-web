@@ -448,6 +448,9 @@ button.ghost.on { border-color: #ffd166; color: #ffd166; }
   grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
   gap: 10px;
 }
+.episode-grid .ep-card:only-child {
+  grid-column: 1 / -1;
+}
 .ep-card {
   display: flex;
   flex-direction: column;

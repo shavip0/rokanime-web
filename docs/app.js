@@ -583,13 +583,11 @@ function triggerEpisodeDownload(anime, episodeNumber, quality) {
     toast(`فشل التحميل: ${error.message}`);
     return;
   }
-  toast(`جارٍ بدء تنزيل ${epName} بجودة ${QUALITY_LABELS[effQ]}…`);
+  toast(`جارٍ فتح تنزيل ${epName} بجودة ${QUALITY_LABELS[effQ]}…`);
   const a = document.createElement("a");
   a.href = href;
-  a.download = isMov
-    ? `${(anime.title || "Rokanime").trim()} - Full Movie (${QUALITY_LABELS[effQ]}).mp4`
-    : `${(anime.title || "Rokanime").trim()} - E${episodeNumber} (${QUALITY_LABELS[effQ]}).mp4`;
-  a.rel = "noopener";
+  a.target = "_blank";
+  a.rel = "noopener noreferrer";
   document.body.appendChild(a);
   a.click();
   a.remove();

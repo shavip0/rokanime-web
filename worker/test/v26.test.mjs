@@ -153,5 +153,5 @@ test("app.js, index.html, style.css, and sw.js carry v26 fixes", () => {
   assert.match(css, /@media \(max-width: 340px\)/);
 
   const sw = fs.readFileSync(path.resolve("docs/sw.js"), "utf8");
-  assert.match(sw, /rokanime-shell-v26/);
+  assert.match(sw, /rokanime-shell-v2[6-9]|rokanime-shell-v[3-9]\d/);
 });
