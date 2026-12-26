@@ -366,16 +366,9 @@ function setQuality(quality, quiet) {
   } catch (error) {
     /* ignore */
   }
-  document.querySelectorAll("#quality-select button").forEach((button) => {
-    const active = button.dataset.quality === quality;
-    button.classList.toggle("active", active);
-    button.setAttribute("aria-pressed", active ? "true" : "false");
-  });
   const playerSel = $("player-quality");
   if (playerSel && playerSel.value !== quality) playerSel.value = quality;
-  const note = $("quality-note");
   const autoSuffix = quality === "auto" ? ` (الحالي: ${QUALITY_LABELS[resolveAutoQuality()]})` : "";
-  if (note) note.textContent = (QUALITY_HINTS[quality] || "") + autoSuffix;
   if (!quiet) toast(`الجودة: ${QUALITY_LABELS[quality]}${autoSuffix}`);
 }
 
@@ -2080,11 +2073,12 @@ function episodeCard(episode) {
     </div>`;
   card.querySelector(".watch-btn").addEventListener("click", (event) => {
     event.stopPropagation();
-    openPlayer(state.current, episode.episode);
+    setQuality("auto", true);
+    openPlayer(state.current, episode.episode, { quality: "auto" });
   });
   card.querySelector(".ep-download").addEventListener("click", (event) => {
     event.stopPropagation();
-    triggerEpisodeDownload(state.current, episode.episode, state.quality);
+    openDownloadPicker(state.current, episode);
   });
   card.querySelector(".watched-toggle").addEventListener("click", (event) => {
     event.stopPropagation();
@@ -3625,9 +3619,6 @@ function wire() {
   $("trailer-close").addEventListener("click", closeTrailer);
   $("modal-related").addEventListener("click", loadRelated);
   $("related-close").addEventListener("click", () => $("related-panel").classList.add("hidden"));
-  document.querySelectorAll("#quality-select button").forEach((button) =>
-    button.addEventListener("click", () => setQuality(button.dataset.quality))
-  );
   $("modal-fav").addEventListener("click", () => {
     if (state.current) toggleFavorite(state.current);
   });
