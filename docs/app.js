@@ -2017,7 +2017,7 @@ function closeModal(opts = {}) {
   $("modal")?.classList.add("hidden");
   state.current = null;
   if (!opts.skipHistory) {
-    if (state.view === "favorites" || state.view === "continue" || state.view === "episodes") {
+    if (state.view === "favorites" || state.view === "recs" || state.view === "continue" || state.view === "episodes") {
       pushUrlState({ view: state.view });
       if (state.view === "episodes") restoreEpisodesFeedScroll();
     } else if ($("search-section") && !$("search-section").classList.contains("hidden")) {
@@ -3336,10 +3336,10 @@ function applyUrlFromLocation() {
     state.typeFilter = "all";
     if (animeId && ep) {
       closeModal({ skipHistory: true });
-      openPlayer({ anime_id: animeId, title: title || animeId, source }, ep, { skipHistory: true });
+      openPlayer({ anime_id: animeId, title, source }, ep, { skipHistory: true });
     } else if (animeId) {
       if (state.player) closePlayer({ skipHistory: true });
-      openAnime({ anime_id: animeId, title: title || animeId, source }, { skipHistory: true });
+      openAnime({ anime_id: animeId, title, source }, { skipHistory: true });
     } else if (view === "favorites" || view === "recs" || view === "continue" || view === "episodes") {
       if (state.player) closePlayer({ skipHistory: true });
       if ($("modal") && !$("modal").classList.contains("hidden")) closeModal({ skipHistory: true });
@@ -3621,6 +3621,10 @@ function wire() {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       if (state.player) {
+        if (isPlayerFullscreenActive()) {
+          exitPlayerFullscreenSafe();
+          return;
+        }
         closePlayer();
         return;
       }

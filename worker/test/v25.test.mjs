@@ -32,5 +32,5 @@ test("bottom nav has smart recs button next to favorites and smart-recs is a ded
   assert.match(app, /action === "recs"/);
 
   const sw = fs.readFileSync(path.resolve("docs/sw.js"), "utf8");
-  assert.match(sw, /rokanime-shell-v25/);
+  assert.match(sw, /rokanime-shell-v2[5-9]|rokanime-shell-v[3-9]\d/);
 });

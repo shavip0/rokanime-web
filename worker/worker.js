@@ -1994,7 +1994,13 @@ async function fetchAnilistSynopsis(title) {
 async function handleAnime(url) {
   const animeId = (url.searchParams.get("id") || "").trim();
   let source = (url.searchParams.get("source") || "").trim().toLowerCase();
-  const titleParam = (url.searchParams.get("title") || "").trim();
+  const rawTitleParam = (url.searchParams.get("title") || "").trim();
+  const titleParam =
+    rawTitleParam &&
+    rawTitleParam !== animeId &&
+    rawTitleParam !== stripAwPrefix(animeId)
+      ? rawTitleParam
+      : "";
   if (!animeId) return jsonResponse({ error: "id is required" }, 400);
   const isAw = source === "animewitcher" || isAwId(animeId);
   let rows = [];
@@ -2448,17 +2454,41 @@ async function handleWatch(url, request, ctx) {
     const rawEp = asciiDigits(url.searchParams.get("episode") || "").trim();
     const dlQuality = normaliseQuality(url.searchParams.get("quality") || "fhd");
     const fbEp = isMovieToken(rawEp) ? "1" : rawEp;
-    let dlTitle = (url.searchParams.get("title") || resolved.title || "").trim();
-    if (!dlTitle) {
+    const rawParamTitle = (url.searchParams.get("title") || "").trim();
+    const candidates = [];
+    const pushTitle = (t) => {
+      const clean = String(t || "").trim();
+      if (clean && !candidates.includes(clean)) candidates.push(clean);
+    };
+    pushTitle(rawParamTitle);
+    pushTitle(resolved.title);
+    if (!candidates.length) {
       const hit = await findAnimeRaw(animeId, "").catch(() => null);
-      if (hit && hit.EN_Title) dlTitle = hit.EN_Title;
+      if (hit && hit.EN_Title) pushTitle(hit.EN_Title);
     }
-    if (dlTitle) {
+    let matchedNonMega = false;
+    for (const dlTitle of candidates) {
       try {
         const fb = await resolveAwForAnimeify(dlTitle, fbEp, dlQuality);
-        if (fb && fb.info && fb.info.host !== "mega") activeInfo = fb.info;
+        if (fb && fb.info && fb.info.host !== "mega") {
+          activeInfo = fb.info;
+          matchedNonMega = true;
+          break;
+        }
       } catch (exc) {
-        /* keep Mega fallback */
+        /* try canonical title fallback below */
+      }
+    }
+    if (!matchedNonMega && rawParamTitle) {
+      const hit = await findAnimeRaw(animeId, "").catch(() => null);
+      const canonical = hit && hit.EN_Title ? String(hit.EN_Title).trim() : "";
+      if (canonical && !candidates.includes(canonical)) {
+        try {
+          const fb = await resolveAwForAnimeify(canonical, fbEp, dlQuality);
+          if (fb && fb.info && fb.info.host !== "mega") activeInfo = fb.info;
+        } catch (exc) {
+          /* keep Mega fallback */
+        }
       }
     }
   }
@@ -2555,6 +2585,17 @@ export default {
       if (path === "/api/resolve") return await handleResolve(url);
       if (path === "/api/watch") return await handleWatch(url, request, ctx);
       if (env && env.ASSETS) {
+        if (path === "/404.html" || path === "/404") {
+          const notFoundReq = new Request(new URL("/404.html", url.origin).toString(), { method: "GET" });
+          const nfRes = await env.ASSETS.fetch(notFoundReq);
+          if (nfRes.ok) {
+            return new Response(nfRes.body, {
+              status: 404,
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            });
+          }
+          return jsonResponse({ error: "not found", path }, 404);
+        }
         const assetRes = await env.ASSETS.fetch(request);
         if (assetRes.status === 404 && /^\/anime\/[^/]+/i.test(path)) {
           const indexReq = new Request(new URL("/index.html", url.origin).toString(), { method: "GET" });

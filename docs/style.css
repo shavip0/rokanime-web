@@ -1662,6 +1662,27 @@ main {
   }
 }
 
+@media (max-width: 390px) {
+  .bottom-nav {
+    gap: 3px;
+    padding: 5px 4px;
+  }
+  .bottom-nav-btn {
+    padding: 6px 2px;
+    font-size: .64rem;
+    letter-spacing: -0.01em;
+  }
+  .bottom-nav-btn .bnav-ico {
+    font-size: 1.05rem;
+  }
+}
+
+@media (max-width: 340px) {
+  .bottom-nav-btn {
+    font-size: .58rem;
+  }
+}
+
 /* View switching */
 body.view-favorites .home-section,
 body.view-recs .home-section,
