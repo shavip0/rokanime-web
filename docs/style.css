@@ -1608,16 +1608,16 @@ main {
   bottom: calc(86px + env(safe-area-inset-bottom));
 }
 
-/* Bottom nav visible on all viewports (3 real links) */
+/* Bottom nav visible on all viewports (4 real links) */
 .bottom-nav {
   position: fixed;
   z-index: 35;
   inset: auto 50% calc(10px + env(safe-area-inset-bottom)) auto;
   transform: translateX(50%);
-  width: min(460px, calc(100% - 20px));
+  width: min(540px, calc(100% - 20px));
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
   padding: 6px;
   border-radius: 18px;
   background: rgba(16, 23, 39, .94);
@@ -1654,19 +1654,26 @@ main {
     inset: auto 10px calc(8px + env(safe-area-inset-bottom)) 10px;
     transform: none;
     width: auto;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .bottom-nav-btn {
+    padding: 7px 3px;
+    font-size: .7rem;
   }
 }
 
 /* View switching */
 body.view-favorites .home-section,
+body.view-recs .home-section,
 body.view-continue .home-section,
 body.view-favorites #search-section,
+body.view-recs #search-section,
 body.view-continue #search-section {
   display: none !important;
 }
 body.searching .home-section,
 body.searching #favorites-page,
+body.searching #smart-recs-section,
 body.searching #continue-page {
   display: none !important;
 }
@@ -1952,12 +1959,14 @@ body.searching #continue-page {
 
 /* ---------------- v19: Arabic story block, vertical continue, FS auto-hide, RTL slider, skeletons */
 
-/* Compact header on Favorites & Continue pages */
+/* Compact header on Favorites, Smart Recs & Continue pages */
 body.view-favorites .topbar .search,
+body.view-recs .topbar .search,
 body.view-continue .topbar .search {
   display: none;
 }
 body.view-favorites .topbar,
+body.view-recs .topbar,
 body.view-continue .topbar {
   padding-block: 10px;
 }
@@ -2247,6 +2256,7 @@ body.view-continue .topbar {
 body.view-episodes .home-section,
 body.view-episodes #search-section,
 body.view-episodes #favorites-page,
+body.view-episodes #smart-recs-section,
 body.view-episodes #continue-page {
   display: none !important;
 }

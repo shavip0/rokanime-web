@@ -88,18 +88,6 @@
       </div>
     </section>
 
-    <section id="smart-recs-section" class="section home-section" aria-label="مقترحات ذكية">
-      <div class="section-head">
-        <div class="section-head-title-row">
-          <h2>مقترحات ذكية</h2>
-          <span id="smart-recs-badge" class="smart-recs-badge hidden">مخصّصة محلياً</span>
-        </div>
-        <span id="smart-recs-count" class="muted"></span>
-      </div>
-      <p id="smart-recs-note" class="smart-recs-note hidden"></p>
-      <div id="smart-recs-grid" class="grid"></div>
-    </section>
-
     <section id="episodes-section" class="section home-section">
       <div class="section-head">
         <h2>الحلقات الجديدة</h2>
@@ -156,6 +144,18 @@
         <p>قائمة المفضلة فارغة حالياً.</p>
         <a class="primary-link" href="./" data-bnav="home">تصفح الأنمي</a>
       </div>
+    </section>
+
+    <section id="smart-recs-section" class="section page-section hidden" aria-label="مقترحات ذكية">
+      <div class="section-head">
+        <div class="section-head-title-row">
+          <h2>مقترحات ذكية</h2>
+          <span id="smart-recs-badge" class="smart-recs-badge hidden">مخصّصة محلياً</span>
+        </div>
+        <span id="smart-recs-count" class="muted"></span>
+      </div>
+      <p id="smart-recs-note" class="smart-recs-note hidden"></p>
+      <div id="smart-recs-grid" class="grid"></div>
     </section>
 
     <section id="continue-page" class="section page-section hidden" aria-label="متابعة المشاهدة">
@@ -288,6 +288,10 @@
     <a class="bottom-nav-btn" href="./?view=favorites" data-bnav="favorites">
       <span class="bnav-ico" aria-hidden="true">★</span>
       <span>المفضلة</span>
+    </a>
+    <a class="bottom-nav-btn" href="./?view=recs" data-bnav="recs">
+      <span class="bnav-ico" aria-hidden="true">✦</span>
+      <span>مقترحات ذكية</span>
     </a>
     <a class="bottom-nav-btn" href="./?view=continue" data-bnav="continue">
       <span class="bnav-ico" aria-hidden="true">▶</span>

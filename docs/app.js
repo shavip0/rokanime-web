@@ -1378,7 +1378,7 @@ function closePlayer(opts = {}) {
   if (!opts.skipHistory) {
     if (state.current && !$("modal").classList.contains("hidden")) {
       pushUrlState({ anime: state.current.anime_id, title: state.current.title || "", source: state.current.source || "" });
-    } else if (state.view === "favorites" || state.view === "continue" || state.view === "episodes") {
+    } else if (state.view === "favorites" || state.view === "recs" || state.view === "continue" || state.view === "episodes") {
       pushUrlState({ view: state.view });
       if (state.view === "episodes") restoreEpisodesFeedScroll();
     } else if (prevAnime && $("search-section") && !$("search-section").classList.contains("hidden")) {
@@ -2345,7 +2345,6 @@ function renderSmartRecommendations() {
   if (!section || !grid) return;
 
   if (!state.homeLoaded) {
-    section.classList.remove("hidden");
     grid.innerHTML = skeletonCardsHtml(6);
     if (noteEl) noteEl.classList.add("hidden");
     if (badgeEl) badgeEl.classList.add("hidden");
@@ -2413,7 +2412,6 @@ function renderSmartRecommendations() {
     }
   }
   if (countEl) countEl.textContent = `${picks.length} اقتراح`;
-  section.classList.remove("hidden");
 }
 
 function loadRecommendations() {
@@ -3257,12 +3255,14 @@ async function testWorker(value) {
 /* ------------------------------------------------------------------- wire */
 
 function setView(view, opts = {}) {
-  const next = view === "favorites" || view === "continue" || view === "episodes" ? view : "home";
+  const next = view === "favorites" || view === "recs" || view === "continue" || view === "episodes" ? view : "home";
   state.view = next;
   document.body.classList.toggle("view-favorites", next === "favorites");
+  document.body.classList.toggle("view-recs", next === "recs");
   document.body.classList.toggle("view-continue", next === "continue");
   document.body.classList.toggle("view-episodes", next === "episodes");
   $("favorites-page")?.classList.toggle("hidden", next !== "favorites");
+  $("smart-recs-section")?.classList.toggle("hidden", next !== "recs");
   $("continue-page")?.classList.toggle("hidden", next !== "continue");
   $("episodes-page")?.classList.toggle("hidden", next !== "episodes");
   document.querySelectorAll("[data-bnav]").forEach((el) => {
@@ -3272,10 +3272,11 @@ function setView(view, opts = {}) {
     else el.removeAttribute("aria-current");
   });
   if (next === "favorites") renderFavorites();
+  if (next === "recs") renderSmartRecommendations();
   if (next === "continue") renderContinueWatching();
   if (next === "episodes") initEpisodesFeed();
   if (!opts.skipHistory) {
-    if (next === "favorites" || next === "continue" || next === "episodes") pushUrlState({ view: next });
+    if (next === "favorites" || next === "recs" || next === "continue" || next === "episodes") pushUrlState({ view: next });
     else pushUrlState({});
   }
 }
@@ -3339,7 +3340,7 @@ function applyUrlFromLocation() {
     } else if (animeId) {
       if (state.player) closePlayer({ skipHistory: true });
       openAnime({ anime_id: animeId, title: title || animeId, source }, { skipHistory: true });
-    } else if (view === "favorites" || view === "continue" || view === "episodes") {
+    } else if (view === "favorites" || view === "recs" || view === "continue" || view === "episodes") {
       if (state.player) closePlayer({ skipHistory: true });
       if ($("modal") && !$("modal").classList.contains("hidden")) closeModal({ skipHistory: true });
       state.searchTypeFilter = "all";
@@ -3572,7 +3573,7 @@ function wire() {
       if ($("modal") && !$("modal").classList.contains("hidden")) closeModal({ skipHistory: true });
       if (action === "home") {
         goHome();
-      } else if (action === "favorites" || action === "continue") {
+      } else if (action === "favorites" || action === "recs" || action === "continue") {
         setSearchingMode(false);
         $("search-section")?.classList.add("hidden");
         setView(action);

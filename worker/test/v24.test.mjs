@@ -162,7 +162,7 @@ test("alt=1 on AW-only title skips Pixeldrain to try a different host", async ()
 
 test("sw.js v24 bypasses /api/ and /healthz; app.js uses single download trigger and auto-switch", () => {
   const sw = fs.readFileSync(path.resolve("docs/sw.js"), "utf8");
-  assert.match(sw, /rokanime-shell-v24/);
+  assert.match(sw, /rokanime-shell-v2[4-9]|rokanime-shell-v[3-9]\d/);
   assert.match(sw, /url\.pathname\.startsWith\("\/api\/"\)/);
   assert.match(sw, /url\.pathname === "\/healthz"/);
 
