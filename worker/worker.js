@@ -205,6 +205,7 @@ function shapeAnime(item) {
     episodes: obj.Episodes || "",
     aired: cleanAiredText(obj.Premiered || obj.Aired || ""),
     score: cleanScore(obj.Score),
+    studio: String(obj.Studios || obj.Studio || "").trim(),
     synopsis: String(obj.Description || obj.Story || obj.Synopsis || obj.AR_Description || "").trim(),
     relation_id: obj.RelationId || "",
     source: "animeify",
@@ -513,6 +514,7 @@ function shapeAwHit(hit) {
     episodes: epsMatch ? epsMatch[0] : "",
     aired: cleanAiredText(details.year || details.season || hit.season || ""),
     score: cleanScore(score),
+    studio: String(details.studio || details.studios || hit.studio || "").trim(),
     relation_id: "",
     source: "animewitcher",
     source_label: "Anime Witcher",
@@ -1335,13 +1337,114 @@ function filterAndSortNewAnime(items, limit = 20) {
   return source.slice(0, limit).map((entry) => entry.item);
 }
 
-function episodeReleaseSortKey(entry) {
-  const ep = entry && entry.episode;
-  const raw = String((ep && ep.released) || "").trim();
-  const ts = raw && !/^new$/i.test(raw) ? Date.parse(raw) : NaN;
-  if (!Number.isNaN(ts)) return ts;
-  const eid = parseFloat(String((ep && ep.id) || ""));
-  return Number.isFinite(eid) ? eid : 0;
+const SEASON_NAME_RANK = {
+  winter: 1,
+  "شتاء": 1,
+  spring: 2,
+  "ربيع": 2,
+  summer: 3,
+  "صيف": 3,
+  fall: 4,
+  autumn: 4,
+  "خريف": 4,
+};
+
+const MONTH_TO_SEASON_RANK = {
+  jan: 1, january: 1, feb: 1, february: 1, mar: 1, march: 1,
+  apr: 2, april: 2, may: 2, jun: 2, june: 2,
+  jul: 3, july: 3, aug: 3, august: 3, sep: 3, sept: 3, september: 3,
+  oct: 4, october: 4, nov: 4, november: 4, dec: 4, december: 4,
+};
+
+function monthToSeasonRank(monthZeroBased) {
+  if (monthZeroBased >= 0 && monthZeroBased <= 2) return 1;
+  if (monthZeroBased >= 3 && monthZeroBased <= 5) return 2;
+  if (monthZeroBased >= 6 && monthZeroBased <= 8) return 3;
+  if (monthZeroBased >= 9 && monthZeroBased <= 11) return 4;
+  return 0;
+}
+
+function parseExactDateTs(raw) {
+  const s = cleanAiredText(raw);
+  if (!s || /^new$/i.test(s)) return 0;
+  let m;
+  if ((m = s.match(/\b((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})\b/))) {
+    return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  }
+  const months = {
+    jan: 0, january: 0, feb: 1, february: 1, mar: 2, march: 2,
+    apr: 3, april: 3, may: 4, jun: 5, june: 5,
+    jul: 6, july: 6, aug: 7, august: 7, sep: 8, sept: 8, september: 8,
+    oct: 9, october: 9, nov: 10, november: 10, dec: 11, december: 11,
+  };
+  if ((m = s.match(/\b([A-Za-z]{3,9})\s+(\d{1,2}),?\s+((?:19|20)\d{2})\b/))) {
+    const mon = months[m[1].toLowerCase()];
+    if (mon !== undefined) return Date.UTC(Number(m[3]), mon, Number(m[2]));
+  }
+  if ((m = s.match(/\b(\d{1,2})\s+([A-Za-z]{3,9}),?\s+((?:19|20)\d{2})\b/))) {
+    const mon = months[m[2].toLowerCase()];
+    if (mon !== undefined) return Date.UTC(Number(m[3]), mon, Number(m[1]));
+  }
+  if ((m = s.match(/\b(\d{1,2})\/(\d{1,2})\/((?:19|20)\d{2})\b/))) {
+    return Date.UTC(Number(m[3]), Number(m[1]) - 1, Number(m[2]));
+  }
+  return 0;
+}
+
+function parseEpisodeSeasonMeta(entry) {
+  const ep = (entry && entry.episode) || {};
+  const an = (entry && entry.anime) || {};
+  const relRaw = String(ep.released || "").trim();
+  const relTs = parseExactDateTs(relRaw);
+  const airedRaw = cleanAiredText(an.aired || "");
+  const airedTs = parseExactDateTs(airedRaw);
+  const exactTs = relTs || airedTs || 0;
+
+  let year = 0;
+  let season = 0;
+
+  if (relTs) {
+    const d = new Date(relTs);
+    year = d.getUTCFullYear();
+    season = monthToSeasonRank(d.getUTCMonth());
+  } else {
+    const ym = airedRaw.match(/\b(19|20)\d{2}\b/);
+    if (ym) year = Number(ym[0]);
+    const sm = airedRaw.match(/\b(winter|spring|summer|fall|autumn|شتاء|ربيع|صيف|خريف)\b/i);
+    if (sm) {
+      season = SEASON_NAME_RANK[sm[1].toLowerCase()] || 0;
+    } else if (airedTs) {
+      const d = new Date(airedTs);
+      season = monthToSeasonRank(d.getUTCMonth());
+    } else {
+      const mm = airedRaw.match(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i);
+      if (mm) season = MONTH_TO_SEASON_RANK[mm[1].toLowerCase()] || 0;
+    }
+  }
+
+  const eid = parseFloat(String(ep.id || ""));
+  const epNum = parseFloat(String(ep.episode || ""));
+  return {
+    year,
+    season,
+    exactTs,
+    eid: Number.isFinite(eid) ? eid : 0,
+    epNum: Number.isFinite(epNum) ? epNum : 0,
+    animeId: String(an.anime_id || ""),
+  };
+}
+
+function compareLatestEpisodes(a, b) {
+  const ma = parseEpisodeSeasonMeta(a);
+  const mb = parseEpisodeSeasonMeta(b);
+  if (mb.year !== ma.year) return mb.year - ma.year;
+  if (mb.season !== ma.season) return mb.season - ma.season;
+  if (ma.exactTs > 0 && mb.exactTs > 0 && mb.exactTs !== ma.exactTs) {
+    return mb.exactTs - ma.exactTs;
+  }
+  if (mb.eid !== ma.eid) return mb.eid - ma.eid;
+  if (mb.epNum !== ma.epNum) return mb.epNum - ma.epNum;
+  return ma.animeId.localeCompare(mb.animeId, "en");
 }
 
 function shapeLatestEpisodeRows(rows) {
@@ -1349,15 +1452,93 @@ function shapeLatestEpisodeRows(rows) {
     const epRaw = (entry && entry.Episode) || {};
     const episode = shapeEpisode(epRaw);
     episode.id = String(epRaw.eId || "");
-    return { anime: shapeAnime((entry && entry.Anime) || {}), episode };
+    const anime = shapeAnime((entry && entry.Anime) || {});
+    const meta = parseEpisodeSeasonMeta({ anime, episode });
+    if (meta.exactTs > 0) episode.exact_date = new Date(meta.exactTs).toISOString().slice(0, 10);
+    return { anime, episode };
   });
-  shaped.sort((a, b) => episodeReleaseSortKey(b) - episodeReleaseSortKey(a));
+  shaped.sort(compareLatestEpisodes);
   return shaped;
+}
+
+const EPISODE_POOL_PAGES = 24;
+const EPISODE_POOL_TTL_MS = 5 * 60 * 1000;
+const episodePoolCache = new Map();
+
+async function getSeasonSortedEpisodeWindow(windowIndex) {
+  const cached = episodePoolCache.get(windowIndex);
+  if (cached && Date.now() - cached.ts < EPISODE_POOL_TTL_MS) {
+    return cached;
+  }
+  const baseOffset = windowIndex * EPISODE_POOL_PAGES * 25;
+  const offsets = Array.from({ length: EPISODE_POOL_PAGES }, (_, i) => baseOffset + i * 25);
+  const settled = await Promise.allSettled(offsets.map((off) => animeify.latestEpisodes(off)));
+  const seen = new Set();
+  const rows = [];
+  let sawEmptyOrShort = false;
+  let totalRaw = 0;
+  let anySuccess = false;
+  for (let i = 0; i < settled.length; i += 1) {
+    const res = settled[i];
+    if (res.status !== "fulfilled" || !Array.isArray(res.value)) continue;
+    anySuccess = true;
+    const chunk = res.value;
+    totalRaw += chunk.length;
+    if (chunk.length < 20) sawEmptyOrShort = true;
+    for (const row of chunk) {
+      const epRaw = (row && row.Episode) || {};
+      const anRaw = (row && row.Anime) || {};
+      const key = epRaw.eId ? `eid:${epRaw.eId}` : `ae:${anRaw.AnimeId || ""}|${epRaw.Episode || ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push(row);
+    }
+  }
+  if (!anySuccess) throw new Error("تعذر جلب قائمة الحلقات الجديدة");
+  const episodes = shapeLatestEpisodeRows(rows);
+  const entry = {
+    ts: Date.now(),
+    episodes,
+    hasMoreRaw: !sawEmptyOrShort && totalRaw > 0,
+  };
+  if (episodePoolCache.size >= 4) {
+    episodePoolCache.delete(episodePoolCache.keys().next().value);
+  }
+  episodePoolCache.set(windowIndex, entry);
+  return entry;
 }
 
 async function handleEpisodes(url) {
   const rawFrom = parseInt(url.searchParams.get("from") || "0", 10);
   const from = Number.isFinite(rawFrom) && rawFrom >= 0 ? rawFrom : 0;
+  const rawLimit = parseInt(url.searchParams.get("limit") || "25", 10);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 50) : 25;
+  const mode = (url.searchParams.get("mode") || "").trim().toLowerCase();
+
+  if (mode === "season") {
+    const windowSize = EPISODE_POOL_PAGES * 25;
+    const windowIndex = Math.floor(from / windowSize);
+    const offsetInWindow = from % windowSize;
+    try {
+      const pool = await getSeasonSortedEpisodeWindow(windowIndex);
+      const slice = pool.episodes.slice(offsetInWindow, offsetInWindow + limit);
+      const nextFrom = from + slice.length;
+      const moreInWindow = offsetInWindow + slice.length < pool.episodes.length;
+      const hasMore = slice.length > 0 && (moreInWindow || pool.hasMoreRaw);
+      return jsonResponse({
+        episodes: slice,
+        from,
+        count: slice.length,
+        next_from: moreInWindow ? nextFrom : (windowIndex + 1) * windowSize,
+        has_more: hasMore,
+        season_sorted: true,
+        window_index: windowIndex,
+      });
+    } catch (exc) {
+      return jsonResponse({ error: errorText(exc), episodes: [], from, count: 0, has_more: false }, 502);
+    }
+  }
+
   try {
     const rows = await animeify.latestEpisodes(from);
     const list = Array.isArray(rows) ? rows : [];
@@ -1367,7 +1548,9 @@ async function handleEpisodes(url) {
       from,
       count: episodes.length,
       next_from: from + list.length,
-      has_more: list.length >= 25,
+      // Animeify occasionally omits 1 deleted row from a 25-row page (returning 24),
+      // so treat pages with >= 20 rows as having more pages.
+      has_more: list.length >= 20,
     });
   } catch (exc) {
     return jsonResponse({ error: errorText(exc), episodes: [], from, count: 0, has_more: false }, 502);
@@ -1378,6 +1561,7 @@ async function handleHome() {
   const errors = {};
   let newEpisodes = [];
   let newAnime = [];
+  let catalog = [];
   try {
     const rows = await animeify.latestEpisodes(0);
     newEpisodes = shapeLatestEpisodeRows(rows);
@@ -1385,19 +1569,29 @@ async function handleHome() {
     errors.new_episodes = errorText(exc);
   }
   try {
-    const [page0, page1] = await Promise.allSettled([
+    const [page0, page1, page2] = await Promise.allSettled([
       animeify.latestAnime(0),
       animeify.latestAnime(20),
+      animeify.latestAnime(40),
     ]);
     const raw = [];
     if (page0.status === "fulfilled" && Array.isArray(page0.value)) raw.push(...page0.value);
     if (page1.status === "fulfilled" && Array.isArray(page1.value)) raw.push(...page1.value);
+    if (page2.status === "fulfilled" && Array.isArray(page2.value)) raw.push(...page2.value);
     if (!raw.length && page0.status === "rejected") throw page0.reason;
-    newAnime = filterAndSortNewAnime(raw.map(shapeAnime), 20);
+    const shaped = raw.map(shapeAnime);
+    const seenCat = new Set();
+    for (const item of shaped) {
+      if (!item || !item.anime_id || seenCat.has(item.anime_id)) continue;
+      seenCat.add(item.anime_id);
+      catalog.push(item);
+      if (catalog.length >= 60) break;
+    }
+    newAnime = filterAndSortNewAnime(shaped, 20);
   } catch (exc) {
     errors.new_anime = errorText(exc);
   }
-  return jsonResponse({ new_episodes: newEpisodes, new_anime: newAnime, errors });
+  return jsonResponse({ new_episodes: newEpisodes, new_anime: newAnime, catalog, errors });
 }
 
 const ARABIC_ANIME_ALIASES = {
@@ -1842,11 +2036,13 @@ async function handleAnime(url) {
     const story = String(awDetails.story || awDetails.description || awDetails.overview || info.story || info.description || "").trim();
     const score = cleanScore(rating.rate || awDetails.average_rate);
     const aired = cleanAiredText(info.year || info.season || awDetails.season || "");
+    const studio = String(info.studio || info.studios || awDetails.studio || awDetails.studios || "").trim();
     const thumb = pickPoster(awDetails);
     const tags = Array.isArray(awDetails.tags) ? awDetails.tags.filter((t) => typeof t === "string") : [];
     if (story) payload.synopsis = story;
     if (score) payload.score = score;
     if (aired) payload.aired = aired;
+    if (studio) payload.studio = studio;
     if (thumb) payload.thumbnail = thumb;
     if (awDetails.type) payload.type = normaliseTypeAr(awDetails.type);
     if (tags.length) payload.genres = normaliseGenresAr(tags.join(" · "));
@@ -1854,6 +2050,7 @@ async function handleAnime(url) {
     if (shapedInfo.thumbnail) payload.thumbnail = shapedInfo.thumbnail;
     if (shapedInfo.score) payload.score = shapedInfo.score;
     if (shapedInfo.aired) payload.aired = shapedInfo.aired;
+    if (shapedInfo.studio) payload.studio = shapedInfo.studio;
     if (shapedInfo.type) payload.type = shapedInfo.type;
     if (shapedInfo.genres) payload.genres = shapedInfo.genres;
     if (shapedInfo.synopsis) payload.synopsis = shapedInfo.synopsis;

@@ -2546,3 +2546,98 @@ body.searching #episodes-page {
 .player.is-expanded .player-bottom-bar {
   display: none !important;
 }
+
+/* ---------------- v22: season dividers, smart recommendations, search type tabs */
+
+.ep-season-header {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 4px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  background: rgba(139, 123, 255, .1);
+  border: 1px solid rgba(139, 123, 255, .28);
+  color: #e6e3ff;
+  font-size: .88rem;
+  font-weight: 800;
+}
+.ep-season-header:first-child {
+  margin-top: 0;
+}
+.ep-season-header .ep-season-sub {
+  margin-inline-start: auto;
+  font-size: .74rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+.ep-season-pill {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(86, 180, 255, .14);
+  border: 1px solid rgba(86, 180, 255, .32);
+  color: #cfe9ff;
+  font-size: .7rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.ep-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.smart-recs-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(139, 123, 255, .16);
+  border: 1px solid rgba(139, 123, 255, .38);
+  color: #d8d2ff;
+  font-size: .72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.smart-recs-note {
+  margin: -4px 0 12px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(14, 21, 36, .78);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: .88rem;
+  line-height: 1.55;
+}
+.rec-dismiss-btn {
+  position: absolute;
+  top: 46px;
+  inset-inline-start: 8px;
+  z-index: 4;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(8, 12, 23, .88);
+  border: 1px solid rgba(248, 113, 113, .45);
+  color: #fecaca;
+  font-size: 1rem;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.rec-dismiss-btn:hover {
+  background: rgba(248, 113, 113, .28);
+  border-color: #f87171;
+  color: #fff;
+}
+
+.search-type-tabs {
+  margin: 0 0 12px;
+}
+.search-type-empty {
+  grid-column: 1 / -1;
+}
