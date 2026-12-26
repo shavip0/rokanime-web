@@ -571,7 +571,7 @@ function animeCard(item, opts = {}) {
   return card;
 }
 
-async function triggerEpisodeDownload(anime, episodeNumber, quality) {
+function triggerEpisodeDownload(anime, episodeNumber, quality) {
   let href;
   const effQ = effectiveQuality(quality);
   const isMov = isMovieEpisodeToken(episodeNumber, anime);
@@ -583,7 +583,7 @@ async function triggerEpisodeDownload(anime, episodeNumber, quality) {
     toast(`فشل التحميل: ${error.message}`);
     return;
   }
-  toast(`جارٍ تجهيز تحميل ${epName} (${QUALITY_LABELS[effQ]})…`);
+  toast(`جارٍ بدء تنزيل ${epName} بجودة ${QUALITY_LABELS[effQ]}…`);
   const a = document.createElement("a");
   a.href = href;
   a.download = isMov
@@ -593,25 +593,6 @@ async function triggerEpisodeDownload(anime, episodeNumber, quality) {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  try {
-    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = controller ? setTimeout(() => controller.abort(), 8000) : null;
-    const res = await fetch(href, {
-      method: "GET",
-      headers: { Range: "bytes=0-1" },
-      signal: controller ? controller.signal : undefined,
-    });
-    if (timer) clearTimeout(timer);
-    if (!res.ok) {
-      toast(`تعذر التحميل (HTTP ${res.status}): قد يكون السيرفر غير متاح حالياً`);
-      return;
-    }
-    toast(`بدأ تنزيل ${epName} بجودة ${QUALITY_LABELS[effQ]} ✓`);
-  } catch (error) {
-    if (error && error.name !== "AbortError") {
-      toast(`تحذير: تعذر التحقق من رابط التحميل (${error.message})`);
-    }
-  }
 }
 
 function closeDownloadPicker() {
@@ -1172,6 +1153,17 @@ function showPlayerOverlay(mode, message, posterUrl) {
   overlay.classList.remove("hidden");
 }
 
+function tryAutoSwitchAlt(sourceKey) {
+  if (!state.player || state.player.sourceKey !== sourceKey) return false;
+  if (state.player.alt || state.player.autoAltTried) return false;
+  const video = $("player-video");
+  const { anime, episode } = state.player;
+  const resumeAt = Math.max(0, (video && Number(video.currentTime)) || state.player.resumeAt || 0);
+  toast("تعذر السيرفر الأساسي — جارٍ التحويل تلقائياً للسيرفر البديل…");
+  openPlayer(anime, episode, { resumeAt, alt: true, autoAltTried: true, skipHistory: true });
+  return true;
+}
+
 function startPlayerTimeout(sourceKey, baseLabel) {
   clearPlayerTimeout();
   const totalSec = Math.round(PLAYER_TIMEOUT_MS / 1000);
@@ -1190,6 +1182,7 @@ function startPlayerTimeout(sourceKey, baseLabel) {
     if (!state.player || state.player.sourceKey !== sourceKey) return;
     const video = $("player-video");
     if (video && !video.paused && video.currentTime > 0 && video.readyState >= 3) return;
+    if (tryAutoSwitchAlt(sourceKey)) return;
     $("player-status").textContent = "";
     showPlayerOverlay(
       "error",
@@ -1247,6 +1240,7 @@ function openPlayer(anime, episode, opts = {}) {
     episode,
     epParam,
     alt: useAlt,
+    autoAltTried: Boolean(opts.autoAltTried),
     resumeAt,
     lastSaved: Date.now(),
     sourceKey,
@@ -1316,6 +1310,7 @@ function openPlayer(anime, episode, opts = {}) {
   video.onerror = () => {
     if (!state.player || video.dataset.sourceKey !== state.player.sourceKey) return;
     clearPlayerTimeout();
+    if (tryAutoSwitchAlt(sourceKey)) return;
     $("player-status").textContent = "";
     showPlayerOverlay("error", "تعذر تشغيل الفيديو (قد يكون المصدر غير متاح أو محجوباً). جرّب إعادة المحاولة أو السيرفر البديل.", anime.thumbnail);
   };
@@ -1649,7 +1644,7 @@ function wirePlayer() {
     const nextAlt = !alt;
     const resumeAt = Math.max(0, Number(video.currentTime) || state.player.resumeAt || 0);
     toast(nextAlt ? "جارٍ التبديل إلى السيرفر البديل…" : "جارٍ العودة إلى السيرفر الأساسي…");
-    openPlayer(anime, episode, { resumeAt, alt: nextAlt, skipHistory: true });
+    openPlayer(anime, episode, { resumeAt, alt: nextAlt, autoAltTried: true, skipHistory: true });
   });
   $("player-fallback-q")?.addEventListener("click", () => {
     if (!state.player) return;

@@ -2,7 +2,7 @@
  * App shell is cached; API and video streams always go to the network (the Worker). */
 "use strict";
 
-const CACHE_NAME = "rokanime-shell-v23";
+const CACHE_NAME = "rokanime-shell-v24";
 const SHELL_ASSETS = [
   "./",
   "./404.html",
@@ -94,6 +94,8 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   // Anything cross-origin (the Cloudflare Worker API, video, artwork) is never cacheable here.
   if (url.origin !== self.location.origin) return;
+  // Never intercept API endpoints or video downloads (lets native download manager handle streams & 302 redirects).
+  if (url.pathname.startsWith("/api/") || url.pathname === "/healthz") return;
 
   const scopeUrl = new URL(self.registration ? self.registration.scope : "./", self.location.href);
   if (request.mode === "navigate") {

@@ -1087,7 +1087,7 @@ async function resolveAwServerEntry(entry) {
   throw new Error(`unsupported host ${name || "unknown"}`);
 }
 
-async function resolveAwEpisode(animeId, episode, quality) {
+async function resolveAwEpisode(animeId, episode, quality, excludeHost = "") {
   const docId = stripAwPrefix(animeId).trim();
   const q = normaliseQuality(quality);
   const servers = await awEpisodeServers(animeId, episode);
@@ -1104,7 +1104,13 @@ async function resolveAwEpisode(animeId, episode, quality) {
     throw new Error(`animewitcher has no supported hosts (PD/GD/MF/MG/OK) for ${docId} ep ${episode}`);
   }
   const tierOrder = AW_QUALITY_ORDER[q] || AW_QUALITY_ORDER.fhd;
+  const ex = String(excludeHost || "").trim().toLowerCase();
   supported.sort((a, b) => {
+    if (ex) {
+      const ae = a.name.toLowerCase() === ex || (ex === "pixeldrain" && a.name === "PD") ? 1 : 0;
+      const be = b.name.toLowerCase() === ex || (ex === "pixeldrain" && b.name === "PD") ? 1 : 0;
+      if (ae !== be) return ae - be;
+    }
     const ai = tierOrder.indexOf(a.tier);
     const bi = tierOrder.indexOf(b.tier);
     if (ai !== bi) return ai - bi;
@@ -2181,7 +2187,7 @@ async function resolveEpisodeStream(url) {
     }
     if (forceAlt) {
       try {
-        const { info, attempts } = await resolveAwEpisode(animeId, episode, quality);
+        const { info, attempts } = await resolveAwEpisode(animeId, episode, quality, "pixeldrain");
         return { info, attempts, title };
       } catch (exc) {
         awErr = exc;
@@ -2409,7 +2415,16 @@ async function proxyMega(info, request) {
 }
 
 function redirectToDirect(info, isDownload) {
-  const target = isDownload && !info.url.includes("?") ? `${info.url}?download` : info.url;
+  let target = info.url;
+  if (isDownload) {
+    try {
+      const parsed = new URL(info.url);
+      if (!parsed.searchParams.has("download")) parsed.searchParams.set("download", "");
+      target = parsed.toString().replace(/\?download=(?=&|$)/, "?download");
+    } catch (exc) {
+      target = !info.url.includes("?") ? `${info.url}?download` : `${info.url}&download`;
+    }
+  }
   return new Response(null, {
     status: 302,
     headers: withCors({ Location: target, "Cache-Control": "no-store" }),
@@ -2423,16 +2438,36 @@ async function handleWatch(url, request, ctx) {
   } catch (exc) {
     return jsonResponse({ error: errorText(exc) }, exc.status || 502);
   }
-  const { info } = resolved;
+  const animeId = (url.searchParams.get("animeId") || "").trim();
+  const forceAlt = url.searchParams.get("alt") === "1";
   const isDownload = url.searchParams.get("download") === "1";
-  if (info.host === "pixeldrain" && info.direct) {
-    return redirectToDirect(info, isDownload);
+  let activeInfo = resolved.info;
+  // For downloads, prefer a non-Mega host (e.g., Pixeldrain) from Anime Witcher so browsers get
+  // exact requested quality, Content-Length, Content-Disposition, and avoid Mega 509/throttling.
+  if (isDownload && activeInfo.host === "mega" && !forceAlt && !isAwId(animeId)) {
+    const rawEp = asciiDigits(url.searchParams.get("episode") || "").trim();
+    const dlQuality = normaliseQuality(url.searchParams.get("quality") || "fhd");
+    const fbEp = isMovieToken(rawEp) ? "1" : rawEp;
+    let dlTitle = (url.searchParams.get("title") || resolved.title || "").trim();
+    if (!dlTitle) {
+      const hit = await findAnimeRaw(animeId, "").catch(() => null);
+      if (hit && hit.EN_Title) dlTitle = hit.EN_Title;
+    }
+    if (dlTitle) {
+      try {
+        const fb = await resolveAwForAnimeify(dlTitle, fbEp, dlQuality);
+        if (fb && fb.info && fb.info.host !== "mega") activeInfo = fb.info;
+      } catch (exc) {
+        /* keep Mega fallback */
+      }
+    }
+  }
+  if (activeInfo.host === "pixeldrain" && activeInfo.direct) {
+    return redirectToDirect(activeInfo, isDownload);
   }
   try {
-    let resp = info.host === "mega" ? await proxyMega(info, request) : await proxyDirect(info, request);
-    const animeId = (url.searchParams.get("animeId") || "").trim();
-    const forceAlt = url.searchParams.get("alt") === "1";
-    if (info.host === "mega" && resp.status === 502) {
+    let resp = activeInfo.host === "mega" ? await proxyMega(activeInfo, request) : await proxyDirect(activeInfo, request);
+    if (activeInfo.host === "mega" && resp.status === 502) {
       let errCode = "";
       try {
         const cloned = await resp.clone().json();
@@ -2486,7 +2521,7 @@ async function handleWatch(url, request, ctx) {
     }
     return resp;
   } catch (exc) {
-    return jsonResponse({ error: `${info.host} proxy failed: ${errorText(exc)}` }, 502);
+    return jsonResponse({ error: `${activeInfo.host} proxy failed: ${errorText(exc)}` }, 502);
   }
 }
 
