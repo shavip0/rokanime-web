@@ -77,9 +77,11 @@
 
     <section id="hero-section" class="hero home-section hidden" aria-label="اختيار مميز">
       <div id="hero-track" class="hero-track"></div>
-      <button id="hero-prev" type="button" class="hero-nav hero-prev" aria-label="السابق">‹</button>
-      <button id="hero-next" type="button" class="hero-nav hero-next" aria-label="التالي">›</button>
-      <div id="hero-dots" class="hero-dots" role="tablist" aria-label="شرائح الاختيار المميز"></div>
+      <div class="hero-controls">
+        <button id="hero-prev" type="button" class="hero-nav hero-prev" aria-label="الشريحة السابقة">‹</button>
+        <div id="hero-dots" class="hero-dots" role="tablist" aria-label="شرائح الاختيار المميز"></div>
+        <button id="hero-next" type="button" class="hero-nav hero-next" aria-label="الشريحة التالية">›</button>
+      </div>
     </section>
 
     <div id="home-type-tabs" class="type-tabs home-section" role="tablist" aria-label="تصفية الرئيسية حسب النوع">
@@ -91,15 +93,15 @@
     <section id="episodes-section" class="section home-section">
       <div class="section-head">
         <h2>الحلقات الجديدة</h2>
-        <span id="episodes-count" class="muted">الأحدث من الموقع</span>
+        <span id="episodes-count" class="muted"></span>
       </div>
       <div id="episodes-list" class="episodes"></div>
     </section>
 
     <section id="anime-section" class="section home-section">
       <div class="section-head">
-        <h2>الأنميات الجديدة</h2>
-        <span id="anime-count" class="muted">أضيفت حديثًا</span>
+        <h2 id="anime-section-title">الأنميات الجديدة</h2>
+        <span id="anime-count" class="muted"></span>
       </div>
       <div id="anime-grid" class="grid"></div>
     </section>
@@ -194,10 +196,14 @@
             <h2 id="modal-title">…</h2>
             <div id="modal-badges" class="modal-badges"></div>
             <p id="modal-meta" class="muted"></p>
-            <p id="modal-story" class="modal-story hidden"></p>
           </div>
         </div>
         <button id="modal-close" class="modal-close-btn" type="button" aria-label="إغلاق" title="إغلاق">×</button>
+      </div>
+      <div id="modal-story-wrap" class="modal-story-wrap hidden">
+        <h3 class="modal-story-heading">القصة</h3>
+        <div id="modal-story" class="modal-story"></div>
+        <button id="modal-story-toggle" type="button" class="link-btn story-toggle hidden">عرض المزيد</button>
       </div>
       <div class="modal-actions">
         <button id="modal-fav" class="ghost">☆ المفضلة</button>
