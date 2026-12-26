@@ -2174,6 +2174,17 @@ export default {
       if (path === "/api/watch") return await handleWatch(url, request, ctx);
       if (env && env.ASSETS) {
         const assetRes = await env.ASSETS.fetch(request);
+        if (assetRes.status === 404 && /^\/anime\/[^/]+/i.test(path)) {
+          const indexReq = new Request(new URL("/index.html", url.origin).toString(), { method: "GET" });
+          const idxRes = await env.ASSETS.fetch(indexReq);
+          if (idxRes.ok) {
+            const html = (await idxRes.text()).replace("<head>", '<head>\n  <base href="/">');
+            return new Response(html, {
+              status: 200,
+              headers: { "Content-Type": "text/html; charset=utf-8" },
+            });
+          }
+        }
         if (assetRes.status === 404 && !path.startsWith("/api/")) {
           const notFoundReq = new Request(new URL("/404.html", url.origin).toString(), { method: "GET" });
           const nfRes = await env.ASSETS.fetch(notFoundReq);

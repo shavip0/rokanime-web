@@ -33,6 +33,8 @@ const state = {
   translateCache: {},
   fsControlsTimer: null,
   homeLoaded: false,
+  episodesPageShown: 20,
+  videoNativeFs: false,
 };
 
 const QUALITY_KEY = "rokanime.quality";
@@ -189,11 +191,15 @@ function formatTypeAr(value) {
 }
 
 function epLabelText(ep) {
-  return `\u200Fالحلقة \u200E${ep}`;
+  const s = String(ep ?? "").trim();
+  if (s === "0" || s === "00") return "الفيلم كامل";
+  return `\u200Fالحلقة \u200E${s}`;
 }
 
 function epLabelHtml(ep) {
-  return `<bdi dir="rtl">الحلقة <span dir="ltr">${escapeHtml(String(ep))}</span></bdi>`;
+  const s = String(ep ?? "").trim();
+  if (s === "0" || s === "00") return `<bdi dir="rtl">الفيلم كامل</bdi>`;
+  return `<bdi dir="rtl">الحلقة <span dir="ltr">${escapeHtml(s)}</span></bdi>`;
 }
 
 function pctHtml(pct) {
@@ -605,20 +611,47 @@ function wireDownloadPicker() {
   });
 }
 
-function episodeRow(entry) {
+function formatReleaseDateAr(epObj, animeObj) {
+  const raw = String((epObj && (epObj.released || epObj.date || epObj.created_at)) || "").trim();
+  if (!raw) return formatAiredAr((animeObj && animeObj.aired) || "");
+  if (/^new$/i.test(raw)) return "جديد";
+  const ts = Date.parse(raw);
+  if (!Number.isNaN(ts)) {
+    try {
+      return new Intl.DateTimeFormat("ar-SA", { day: "numeric", month: "short", year: "numeric" }).format(new Date(ts));
+    } catch (error) {
+      return formatAiredAr(raw);
+    }
+  }
+  return formatAiredAr(raw);
+}
+
+function episodeReleaseTimestamp(entry) {
+  const ep = entry && entry.episode;
+  const raw = String((ep && (ep.released || ep.date || ep.created_at)) || "").trim();
+  const ts = raw && !/^new$/i.test(raw) ? Date.parse(raw) : NaN;
+  return Number.isNaN(ts) ? 0 : ts;
+}
+
+function episodeRow(entry, showDate = false) {
   const { anime, episode } = entry;
   const row = document.createElement("article");
   row.className = "ep-row";
-  const label = `${anime.title || "أنمي"} الحلقة ${episode.episode}`;
+  const epLbl = epLabelText(episode.episode);
+  const label = `${anime.title || "أنمي"} ${epLbl}`;
+  const relDate = showDate ? formatReleaseDateAr(episode, anime) : "";
   row.innerHTML = `
     <div class="thumb" ${poster(anime.thumbnail)}></div>
     <div class="info">
       <p class="name" dir="auto">${escapeHtml(anime.title)}</p>
-      <span class="tag">${epLabelHtml(episode.episode)}</span>
+      <div class="ep-row-meta">
+        <span class="tag">${epLabelHtml(episode.episode)}</span>
+        ${relDate ? `<span class="ep-release-date">${escapeHtml(relDate)}</span>` : ""}
+      </div>
     </div>
     <div class="ep-actions">
       <button class="dl" type="button" aria-label="مشاهدة ${escapeHtml(label)}">مشاهدة</button>
-      <button class="ep-dl-btn" type="button" title="تحميل الحلقة" aria-label="تحميل ${escapeHtml(label)}">تحميل</button>
+      <button class="ep-dl-btn" type="button" title="تحميل" aria-label="تحميل ${escapeHtml(label)}">تحميل</button>
     </div>`;
   row.querySelector(".dl").addEventListener("click", (event) => {
     event.stopPropagation();
@@ -1141,11 +1174,10 @@ function closePlayer(opts = {}) {
         q: $("search-input")?.value.trim() || "",
         genre: $("filter-genre")?.value || "",
         year: $("filter-year")?.value || "",
-        type: state.typeFilter !== "all" ? state.typeFilter : "",
         sort: state.searchSort !== "relevance" ? state.searchSort : "",
       });
     } else {
-      pushUrlState({ type: state.typeFilter !== "all" ? state.typeFilter : "" });
+      pushUrlState({});
     }
   }
 }
@@ -1153,6 +1185,7 @@ function closePlayer(opts = {}) {
 function isPlayerFullscreenActive() {
   const container = $("player");
   return Boolean(
+    state.videoNativeFs ||
     document.fullscreenElement ||
     document.webkitFullscreenElement ||
     (container && container.classList.contains("is-expanded"))
@@ -1224,6 +1257,10 @@ function exitPlayerFullscreenSafe() {
     container.classList.remove("controls-hidden");
   }
   unlockOrientation();
+  if (state.videoNativeFs && video && typeof video.webkitExitFullscreen === "function") {
+    try { video.webkitExitFullscreen(); } catch (error) { /* ignore */ }
+  }
+  state.videoNativeFs = false;
   const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
   if (fsEl) {
     const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
@@ -1333,7 +1370,23 @@ function wirePlayer() {
       }, { passive: true });
     });
   }
+  video.addEventListener("webkitbeginfullscreen", () => {
+    state.videoNativeFs = true;
+    lockLandscapeOrientation();
+    syncFullscreenButtons();
+    revealPlayerControls(true);
+  });
+  video.addEventListener("webkitendfullscreen", () => {
+    state.videoNativeFs = false;
+    clearFsControlsTimer();
+    container?.classList.remove("controls-hidden");
+    unlockOrientation();
+    syncFullscreenButtons();
+  });
   const onFsChange = () => {
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl === video) state.videoNativeFs = true;
+    else if (!fsEl) state.videoNativeFs = false;
     if (!isPlayerFullscreenActive()) {
       clearFsControlsTimer();
       container?.classList.remove("controls-hidden");
@@ -1601,6 +1654,27 @@ function stripHtmlText(html) {
     .trim();
 }
 
+async function fetchAnilistByQuery(searchStr, timeoutMs = 5000) {
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const query = `query ($search: String) { Media(search: $search, type: ANIME) { description(asHtml: false) } }`;
+    const res = await fetch("https://graphql.anilist.co", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ query, variables: { search: searchStr } }),
+      signal: controller ? controller.signal : undefined,
+    });
+    if (!res.ok) return "";
+    const json = await res.json();
+    return stripHtmlText(json && json.data && json.data.Media && json.data.Media.description);
+  } catch (error) {
+    return "";
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function fetchAnilistSynopsisClient(title) {
   const clean = String(title || "").trim();
   if (!clean) return "";
@@ -1608,30 +1682,24 @@ async function fetchAnilistSynopsisClient(title) {
   if (Object.prototype.hasOwnProperty.call(state.synopsisCache, key)) {
     return state.synopsisCache[key];
   }
-  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
-  try {
-    const query = `query ($search: String) { Media(search: $search, type: ANIME) { description(asHtml: false) } }`;
-    const res = await fetch("https://graphql.anilist.co", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ query, variables: { search: clean } }),
-      signal: controller ? controller.signal : undefined,
-    });
-    if (!res.ok) {
-      state.synopsisCache[key] = "";
-      return "";
-    }
-    const json = await res.json();
-    const desc = stripHtmlText(json && json.data && json.data.Media && json.data.Media.description);
-    state.synopsisCache[key] = desc;
-    return desc;
-  } catch (error) {
-    state.synopsisCache[key] = "";
-    return "";
-  } finally {
-    if (timer) clearTimeout(timer);
+  const candidates = [clean];
+  const noMovie = clean.replace(/\b(the\s+)?movie\b|\bfilm\b/gi, "").replace(/\s*:\s*/g, ": ").replace(/\s{2,}/g, " ").trim();
+  if (noMovie && noMovie.toLowerCase() !== key) candidates.push(noMovie);
+  const rezeFix = noMovie.replace(/\bReze-hen\b/i, "Reze Arc");
+  if (rezeFix && !candidates.some((c) => c.toLowerCase() === rezeFix.toLowerCase())) candidates.push(rezeFix);
+  const baseColon = clean.split(":")[0].replace(/\b(the\s+)?movie\b|\bfilm\b/gi, "").trim();
+  if (baseColon && baseColon.length >= 3 && !candidates.some((c) => c.toLowerCase() === baseColon.toLowerCase())) {
+    candidates.push(baseColon);
   }
+  for (const cand of candidates) {
+    const desc = await fetchAnilistByQuery(cand);
+    if (desc) {
+      state.synopsisCache[key] = desc;
+      return desc;
+    }
+  }
+  state.synopsisCache[key] = "";
+  return "";
 }
 
 async function ensureArabicStoryForCurrent(targetId) {
@@ -1906,54 +1974,84 @@ function skeletonRowsHtml(n = 4) {
   return Array.from({ length: n }, () => `<div class="skeleton-row" aria-hidden="true"></div>`).join("");
 }
 
+function sortedHomeEpisodes() {
+  const list = [...state.homeEpisodes];
+  const hasAnyDate = list.some((e) => episodeReleaseTimestamp(e) > 0);
+  if (hasAnyDate) {
+    list.sort((a, b) => episodeReleaseTimestamp(b) - episodeReleaseTimestamp(a));
+  }
+  return list;
+}
+
+function renderEpisodesPage() {
+  const listEl = $("episodes-page-list");
+  const countEl = $("episodes-page-count");
+  const moreWrap = $("episodes-more-wrap");
+  if (!listEl) return;
+  if (!state.homeLoaded) {
+    listEl.innerHTML = skeletonRowsHtml(8);
+    if (countEl) countEl.textContent = "";
+    if (moreWrap) moreWrap.classList.add("hidden");
+    return;
+  }
+  const all = sortedHomeEpisodes();
+  const visible = all.slice(0, state.episodesPageShown || 20);
+  listEl.innerHTML = "";
+  visible.forEach((entry) => listEl.appendChild(episodeRow(entry, true)));
+  if (!all.length) {
+    listEl.innerHTML = `<div class="state-box error"><p>لا توجد حلقات جديدة حالياً.</p><button type="button" class="ghost small home-retry">إعادة المحاولة</button></div>`;
+    document.querySelectorAll(".home-retry").forEach((btn) => btn.addEventListener("click", loadHome));
+  }
+  if (countEl) countEl.textContent = all.length ? `عرض ${visible.length} من ${all.length} حلقة` : "";
+  if (moreWrap) moreWrap.classList.toggle("hidden", visible.length >= all.length);
+}
+
 function renderHomeLists() {
   const episodesSec = $("episodes-section");
   const episodesList = $("episodes-list");
+  const episodesAllBtn = $("episodes-all-btn");
   const animeGrid = $("anime-grid");
   const animeTitle = $("anime-section-title");
-  const epCount = $("episodes-count");
   const anCount = $("anime-count");
-  const filter = state.typeFilter || "all";
 
   if (!state.homeLoaded) {
-    if (episodesSec) episodesSec.classList.toggle("hidden", filter === "movie");
+    if (episodesSec) episodesSec.classList.remove("hidden");
     if (episodesList) episodesList.innerHTML = skeletonRowsHtml(4);
     if (animeGrid) animeGrid.innerHTML = skeletonCardsHtml(8);
-    if (animeTitle) animeTitle.textContent = filter === "movie" ? "الأفلام الجديدة" : filter === "series" ? "المسلسلات الجديدة" : "الأنميات الجديدة";
-    updateTypeTabsUI();
+    if (episodesAllBtn) episodesAllBtn.classList.add("hidden");
+    if (animeTitle) animeTitle.textContent = "الأنميات الجديدة";
+    if (state.view === "episodes") renderEpisodesPage();
     return;
   }
 
-  const eps = state.homeEpisodes.filter((entry) => matchesTypeFilter(entry.anime, filter));
-  if (episodesSec) {
-    episodesSec.classList.toggle("hidden", filter === "movie" || eps.length === 0);
-  }
-  if (episodesList && filter !== "movie" && eps.length > 0) {
-    episodesList.innerHTML = "";
-    eps.forEach((entry) => episodesList.appendChild(episodeRow(entry)));
-    if (epCount) epCount.textContent = `${eps.length} حلقة`;
-  } else if (epCount) {
-    epCount.textContent = "";
-  }
-
-  if (animeTitle) {
-    animeTitle.textContent = filter === "movie" ? "الأفلام الجديدة" : filter === "series" ? "المسلسلات الجديدة" : "الأنميات الجديدة";
-  }
-  if (animeGrid) {
-    const list = state.homeAnime.filter((item) => matchesTypeFilter(item, filter));
-    animeGrid.innerHTML = "";
-    list.forEach((item) => animeGrid.appendChild(animeCard(item)));
-    if (!list.length) {
-      animeGrid.innerHTML = state.homeAnime.length
-        ? `<div class="state-box"><p>لا توجد ${filter === "movie" ? "أفلام" : "مسلسلات"} جديدة في القائمة الحالية.</p></div>`
-        : `<div class="state-box error"><p>تعذر تحميل الأنميات الجديدة.</p><button type="button" class="ghost small home-retry">إعادة المحاولة</button></div>`;
+  const eps = sortedHomeEpisodes();
+  if (episodesSec) episodesSec.classList.toggle("hidden", eps.length === 0);
+  if (episodesAllBtn) {
+    if (eps.length > 0) {
+      episodesAllBtn.textContent = `${eps.length} حلقة ←`;
+      episodesAllBtn.classList.remove("hidden");
+    } else {
+      episodesAllBtn.classList.add("hidden");
     }
-    if (anCount) anCount.textContent = list.length ? `${list.length} عنصر` : "";
+  }
+  if (episodesList && eps.length > 0) {
+    episodesList.innerHTML = "";
+    eps.slice(0, 10).forEach((entry) => episodesList.appendChild(episodeRow(entry, true)));
   }
 
-  renderHeroSlider(state.homeAnime.filter((item) => matchesTypeFilter(item, filter)));
+  if (animeTitle) animeTitle.textContent = "الأنميات الجديدة";
+  if (animeGrid) {
+    animeGrid.innerHTML = "";
+    state.homeAnime.forEach((item) => animeGrid.appendChild(animeCard(item)));
+    if (!state.homeAnime.length) {
+      animeGrid.innerHTML = `<div class="state-box error"><p>تعذر تحميل الأنميات الجديدة.</p><button type="button" class="ghost small home-retry">إعادة المحاولة</button></div>`;
+    }
+    if (anCount) anCount.textContent = state.homeAnime.length ? `${state.homeAnime.length} عنصر` : "";
+  }
+
+  renderHeroSlider(state.homeAnime);
+  if (state.view === "episodes") renderEpisodesPage();
   document.querySelectorAll(".home-retry").forEach((btn) => btn.addEventListener("click", loadHome));
-  updateTypeTabsUI();
 }
 
 async function loadHome() {
@@ -1965,9 +2063,10 @@ async function loadHome() {
   const episodesSec = $("episodes-section");
   const episodesList = $("episodes-list");
   const animeGrid = $("anime-grid");
-  if (episodesSec) episodesSec.classList.toggle("hidden", state.typeFilter === "movie");
+  if (episodesSec) episodesSec.classList.remove("hidden");
   if (episodesList) episodesList.innerHTML = skeletonRowsHtml(4);
   if (animeGrid) animeGrid.innerHTML = skeletonCardsHtml(8);
+  if (state.view === "episodes") renderEpisodesPage();
   try {
     const data = await api("/api/home");
     state.homeEpisodes = Array.isArray(data.new_episodes) ? data.new_episodes : [];
@@ -1980,6 +2079,7 @@ async function loadHome() {
     const errHtml = `<div class="state-box error"><p>تعذر تحميل الصفحة: ${escapeHtml(error.message)}</p><button type="button" class="primary small home-retry">إعادة المحاولة</button></div>`;
     if (episodesList) episodesList.innerHTML = errHtml;
     if (animeGrid) animeGrid.innerHTML = "";
+    if (state.view === "episodes") renderEpisodesPage();
     document.querySelectorAll(".home-retry").forEach((btn) => btn.addEventListener("click", loadHome));
   }
 }
@@ -1991,12 +2091,8 @@ function stopHeroAuto() {
   }
 }
 
-function pauseHeroTemporarily(ms = 8000) {
-  state.heroPaused = true;
-  if (state.heroResumeTimer) clearTimeout(state.heroResumeTimer);
-  state.heroResumeTimer = setTimeout(() => {
-    state.heroPaused = false;
-  }, ms);
+function pauseHeroTemporarily() {
+  /* Auto-slide is disabled by user preference; slides move only by manual interaction. */
 }
 
 function goHeroSlide(index, animate = true) {
@@ -2006,7 +2102,8 @@ function goHeroSlide(index, animate = true) {
   const track = $("hero-track");
   if (track) {
     track.classList.toggle("is-dragging", !animate);
-    track.style.transform = `translate3d(-${state.heroIndex * 100}%, 0, 0)`;
+    // Track is RTL: slide 0 at right, slide 1 to its left -> positive translateX brings slide N into view.
+    track.style.transform = `translate3d(${state.heroIndex * 100}%, 0, 0)`;
   }
   document.querySelectorAll("#hero-dots .hero-dot").forEach((dot, i) => {
     const active = i === state.heroIndex;
@@ -2017,11 +2114,6 @@ function goHeroSlide(index, animate = true) {
 
 function startHeroAuto() {
   stopHeroAuto();
-  if (state.heroSlides.length < 5 || state.heroPaused) return;
-  state.heroTimer = setInterval(() => {
-    if (document.hidden || state.heroPaused || state.view !== "home" || document.body.classList.contains("searching")) return;
-    goHeroSlide(state.heroIndex + 1);
-  }, 6000);
 }
 
 function renderHeroSlider(items) {
@@ -2220,18 +2312,13 @@ function renderSearchResults() {
   const countEl = $("search-count");
   const moreWrap = $("search-more-wrap");
   if (!grid) return;
-  updateTypeTabsUI();
-  const filtered = state.searchResults.filter((item) => matchesTypeFilter(item, state.typeFilter));
-  const sorted = sortSearchItems(filtered, state.searchSort || "relevance");
+  const sorted = sortSearchItems(state.searchResults, state.searchSort || "relevance");
   const total = sorted.length;
   const visible = sorted.slice(0, state.searchShown);
   grid.innerHTML = "";
   visible.forEach((item) => grid.appendChild(animeCard(item)));
   if (countEl) {
     countEl.textContent = total ? `عرض ${visible.length} من ${total} نتيجة` : "0 نتيجة";
-  }
-  if (!total && state.searchResults.length > 0) {
-    grid.innerHTML = `<div class="state-box"><p>لا توجد نتائج مطابقة لهذا النوع.</p></div>`;
   }
   if (moreWrap) {
     moreWrap.classList.toggle("hidden", visible.length >= total);
@@ -2271,7 +2358,6 @@ async function runSearch(query, genre, year, options = {}) {
       q,
       genre: g,
       year: y,
-      type: state.typeFilter !== "all" ? state.typeFilter : "",
       sort: state.searchSort && state.searchSort !== "relevance" ? state.searchSort : "",
       shown: state.searchShown > SEARCH_PAGE_SIZE ? state.searchShown : "",
     });
@@ -2442,12 +2528,14 @@ async function testWorker(value) {
 /* ------------------------------------------------------------------- wire */
 
 function setView(view, opts = {}) {
-  const next = view === "favorites" || view === "continue" ? view : "home";
+  const next = view === "favorites" || view === "continue" || view === "episodes" ? view : "home";
   state.view = next;
   document.body.classList.toggle("view-favorites", next === "favorites");
   document.body.classList.toggle("view-continue", next === "continue");
+  document.body.classList.toggle("view-episodes", next === "episodes");
   $("favorites-page")?.classList.toggle("hidden", next !== "favorites");
   $("continue-page")?.classList.toggle("hidden", next !== "continue");
+  $("episodes-page")?.classList.toggle("hidden", next !== "episodes");
   document.querySelectorAll("[data-bnav]").forEach((el) => {
     const active = el.dataset.bnav === next;
     el.classList.toggle("active", active);
@@ -2456,34 +2544,15 @@ function setView(view, opts = {}) {
   });
   if (next === "favorites") renderFavorites();
   if (next === "continue") renderContinueWatching();
+  if (next === "episodes") renderEpisodesPage();
   if (!opts.skipHistory) {
-    if (next === "favorites" || next === "continue") pushUrlState({ view: next });
-    else pushUrlState({ type: state.typeFilter !== "all" ? state.typeFilter : "" });
+    if (next === "favorites" || next === "continue" || next === "episodes") pushUrlState({ view: next });
+    else pushUrlState({});
   }
 }
 
-function setTypeFilter(type, opts = {}) {
-  const clean = type === "series" || type === "movie" ? type : "all";
-  state.typeFilter = clean;
-  updateTypeTabsUI();
-  if (document.body.classList.contains("searching")) {
-    state.searchShown = SEARCH_PAGE_SIZE;
-    renderSearchResults();
-    if (!opts.skipHistory) {
-      pushUrlState({
-        q: $("search-input")?.value.trim() || "",
-        genre: $("filter-genre")?.value || "",
-        year: $("filter-year")?.value || "",
-        type: clean !== "all" ? clean : "",
-        sort: state.searchSort !== "relevance" ? state.searchSort : "",
-      });
-    }
-  } else {
-    renderHomeLists();
-    if (!opts.skipHistory) {
-      pushUrlState({ type: clean !== "all" ? clean : "" });
-    }
-  }
+function setTypeFilter() {
+  state.typeFilter = "all";
 }
 
 function goHome() {
@@ -2517,9 +2586,9 @@ function applyUrlFromLocation() {
   } catch (error) {
     return;
   }
+  const pathMatch = String(window.location.pathname || "").match(/^\/anime\/([^/?#]+)/i);
   const view = (params.get("view") || "home").trim();
-  const type = (params.get("type") || "all").trim();
-  const animeId = (params.get("anime") || "").trim();
+  const animeId = (params.get("anime") || (pathMatch ? decodeURIComponent(pathMatch[1]) : "") || "").trim();
   const ep = (params.get("ep") || "").trim();
   const title = (params.get("title") || "").trim();
   const source = (params.get("source") || "").trim();
@@ -2531,14 +2600,14 @@ function applyUrlFromLocation() {
 
   state.applyingUrl = true;
   try {
-    state.typeFilter = type === "series" || type === "movie" ? type : "all";
+    state.typeFilter = "all";
     if (animeId && ep) {
       closeModal({ skipHistory: true });
       openPlayer({ anime_id: animeId, title: title || animeId, source }, ep, { skipHistory: true });
     } else if (animeId) {
       if (state.player) closePlayer({ skipHistory: true });
       openAnime({ anime_id: animeId, title: title || animeId, source }, { skipHistory: true });
-    } else if (view === "favorites" || view === "continue") {
+    } else if (view === "favorites" || view === "continue" || view === "episodes") {
       if (state.player) closePlayer({ skipHistory: true });
       if ($("modal") && !$("modal").classList.contains("hidden")) closeModal({ skipHistory: true });
       setSearchingMode(false);
@@ -2616,7 +2685,6 @@ function wire() {
       q: $("search-input")?.value.trim() || "",
       genre: $("filter-genre")?.value || "",
       year: $("filter-year")?.value || "",
-      type: state.typeFilter !== "all" ? state.typeFilter : "",
       sort: state.searchSort !== "relevance" ? state.searchSort : "",
     });
     renderSearchResults();
@@ -2627,7 +2695,6 @@ function wire() {
       q: $("search-input")?.value.trim() || "",
       genre: $("filter-genre")?.value || "",
       year: $("filter-year")?.value || "",
-      type: state.typeFilter !== "all" ? state.typeFilter : "",
       sort: state.searchSort !== "relevance" ? state.searchSort : "",
       shown: state.searchShown,
     });
@@ -2650,12 +2717,26 @@ function wire() {
   $("continue-clear-all")?.addEventListener("click", () => {
     clearAllWatch();
   });
+  $("episodes-all-btn")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    state.episodesPageShown = 20;
+    setSearchingMode(false);
+    $("search-section")?.classList.add("hidden");
+    setView("episodes");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+  $("episodes-back-btn")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    goHome();
+  });
+  $("episodes-more")?.addEventListener("click", () => {
+    state.episodesPageShown = (state.episodesPageShown || 20) + 20;
+    renderEpisodesPage();
+  });
   $("hero-prev")?.addEventListener("click", () => {
-    pauseHeroTemporarily();
     goHeroSlide(state.heroIndex - 1);
   });
   $("hero-next")?.addEventListener("click", () => {
-    pauseHeroTemporarily();
     goHeroSlide(state.heroIndex + 1);
   });
   const heroSec = $("hero-section");
@@ -2665,11 +2746,8 @@ function wire() {
     let lastDx = 0;
     let dragging = false;
     let lockedAxis = null;
-    heroSec.addEventListener("mouseenter", () => { state.heroPaused = true; });
-    heroSec.addEventListener("mouseleave", () => { state.heroPaused = false; });
     heroSec.addEventListener("touchstart", (event) => {
       if (state.heroSlides.length < 5 || !event.touches || !event.touches[0]) return;
-      pauseHeroTemporarily();
       startX = event.touches[0].clientX;
       startY = event.touches[0].clientY;
       lastDx = 0;
@@ -2689,7 +2767,8 @@ function wire() {
       const track = $("hero-track");
       if (track) {
         track.classList.add("is-dragging");
-        track.style.transform = `translate3d(calc(-${state.heroIndex * 100}% + ${dx}px), 0, 0)`;
+        // Track is RTL: slide N offset is +N*100%; dragging right (+dx) reveals slide N+1 on the left.
+        track.style.transform = `translate3d(calc(${state.heroIndex * 100}% + ${dx}px), 0, 0)`;
       }
     }, { passive: true });
     const endDrag = () => {
@@ -2698,8 +2777,7 @@ function wire() {
       const track = $("hero-track");
       if (track) track.classList.remove("is-dragging");
       if (lockedAxis === "x" && Math.abs(lastDx) > 48) {
-        // Track is LTR (translate3d(-idx*100% + dx)): drag right (dx>0) pulls prev slide in; drag left (dx<0) pulls next slide in.
-        goHeroSlide(lastDx > 0 ? state.heroIndex - 1 : state.heroIndex + 1, true);
+        goHeroSlide(lastDx > 0 ? state.heroIndex + 1 : state.heroIndex - 1, true);
       } else {
         goHeroSlide(state.heroIndex, true);
       }
