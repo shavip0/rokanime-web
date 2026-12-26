@@ -136,6 +136,61 @@ function cleanScore(value) {
   return String(Number(num.toFixed(2)));
 }
 
+const TYPE_AR = {
+  series: "مسلسل", tv: "مسلسل", "tv series": "مسلسل", "مسلسل": "مسلسل",
+  movie: "فيلم", film: "فيلم", "فيلم": "فيلم", "فلم": "فيلم",
+  ova: "أوفا", "اوفا": "أوفا", "أوفا": "أوفا",
+  ona: "أونا", "اونا": "أونا", "أونا": "أونا",
+  special: "خاصة", specials: "خاصة", "خاصة": "خاصة", "خاص": "خاصة",
+  music: "موسيقي",
+};
+
+const GENRE_AR_NORM = {
+  "action": "أكشن", "اكشن": "أكشن",
+  "adventure": "مغامرات", "comedy": "كوميدي", "drama": "دراما", "fantasy": "خيال",
+  "sci-fi": "خيال علمي", "scifi": "خيال علمي",
+  "romance": "رومانسي",
+  "ecchi": "إيتشي", "ايتشي": "إيتشي",
+  "harem": "حريم",
+  "isekai": "إيسيكاي", "ايسيكاي": "إيسيكاي", "عالم مختلف": "إيسيكاي",
+  "school": "مدرسي", "mystery": "غموض", "horror": "رعب", "sports": "رياضي",
+  "slice of life": "شريحة من الحياة", "supernatural": "خارق للطبيعة", "historical": "تاريخي",
+  "super power": "قوة خارقة", "military": "عسكري", "mecha": "ميكا",
+  "shounen": "شونين", "shoujo": "شوجو", "seinen": "سينين", "josei": "جوسي",
+  "psychological": "نفسي", "thriller": "تشويق", "music": "موسيقي", "gore": "دموي",
+  "martial arts": "فنون قتالية", "space": "فضاء", "detective": "تحقيق",
+  "mythology": "أساطير", "اساطير": "أساطير",
+  "parody": "محاكاة ساخرة",
+  "reincarnation": "إعادة بعث", "اعادة بعث": "إعادة بعث",
+  "samurai": "ساموراي", "vampire": "مصاصي دماء", "time travel": "سفر عبر الزمن",
+  "game": "ألعاب", "العاب": "ألعاب",
+  "gourmet": "طعام", "racing": "سباق",
+  "kids": "أطفال", "اطفال": "أطفال",
+  "demons": "شياطين", "magic": "سحر",
+  "suspense": "إثارة", "اثارة": "إثارة",
+  "adult cast": "طاقم بالغين",
+  "workplace": "عمل", "survival": "بقاء",
+};
+
+function normaliseTypeAr(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  return TYPE_AR[raw.toLowerCase()] || raw;
+}
+
+function normaliseGenresAr(value) {
+  if (!value) return "";
+  const parts = String(value)
+    .split(/[,·/|]+/)
+    .map((p) => {
+      const clean = p.trim();
+      if (!clean) return "";
+      return GENRE_AR_NORM[clean.toLowerCase()] || clean;
+    })
+    .filter(Boolean);
+  return [...new Set(parts)].join(" · ");
+}
+
 function shapeAnime(item) {
   const obj = item || {};
   return {
@@ -143,12 +198,13 @@ function shapeAnime(item) {
     title: obj.EN_Title || obj.AnimeId || "",
     ar_title: obj.AR_Title || "",
     thumbnail: thumbUrl(obj.Thumbnail),
-    genres: obj.Genres || "",
-    type: obj.Type || "",
+    genres: normaliseGenresAr(obj.Genres || ""),
+    type: normaliseTypeAr(obj.Type || ""),
     status: obj.Status || "",
     episodes: obj.Episodes || "",
     aired: cleanAiredText(obj.Premiered || obj.Aired || ""),
     score: cleanScore(obj.Score),
+    synopsis: String(obj.Description || obj.Story || obj.Synopsis || obj.AR_Description || "").trim(),
     relation_id: obj.RelationId || "",
     source: "animeify",
   };
@@ -449,8 +505,8 @@ function shapeAwHit(hit) {
     title: hit.name || docId,
     ar_title: "",
     thumbnail: pickPoster(hit),
-    genres: tags.join(" · "),
-    type: hit.type || "",
+    genres: normaliseGenresAr(tags.join(" · ")),
+    type: normaliseTypeAr(hit.type || ""),
     status: details.state || "",
     episodes: epsMatch ? epsMatch[0] : "",
     aired: cleanAiredText(details.year || details.season || hit.season || ""),
@@ -773,7 +829,7 @@ async function aesCtrDecrypt(aesKey, nonce, data, byteOffset = 0) {
     const startBlock = Math.floor(absolute / 16);
     const inBlock = absolute % 16;
     const remaining = data.length - produced;
-    const span = Math.min(remaining + inBlock, 4096);
+    const span = Math.min(remaining + inBlock, 65536);
     const keystream = await ctrKeystream(key, nonce, startBlock, span);
     const usable = Math.min(span - inBlock, remaining);
     for (let i = 0; i < usable; i += 1) {
@@ -1644,6 +1700,10 @@ function normSearchTitle(text) {
   return String(text || "")
     .toLowerCase()
     .replace(/[^a-z0-9\u0600-\u06ff]+/g, " ")
+    .replace(/uu+/g, "u")
+    .replace(/ou+/g, "o")
+    .replace(/oo+/g, "o")
+    .replace(/ii+/g, "i")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -1658,6 +1718,7 @@ async function handleAnime(url) {
   let awName = "";
   let awHosts = null;
   let awDetails = null;
+  let animeifyRaw = null;
   try {
     if (isAw) {
       awDetails = await awAnimeDetails(animeId);
@@ -1665,12 +1726,18 @@ async function handleAnime(url) {
       awHosts = hostFlagsFromMap(awDetails.servers);
       rows = await awEpisodes(animeId);
     } else {
-      rows = await animeify.episodes(animeId);
+      const [epRows, rawItem] = await Promise.all([
+        animeify.episodes(animeId),
+        findAnimeRaw(animeId, titleParam).catch(() => null),
+      ]);
+      rows = epRows;
+      animeifyRaw = rawItem;
     }
   } catch (exc) {
     return jsonResponse({ error: errorText(exc) }, 502);
   }
-  let title = titleParam || (isAw ? awName : "") || (isAw ? stripAwPrefix(animeId) : animeId);
+  const shapedInfo = animeifyRaw ? shapeAnime(animeifyRaw) : null;
+  let title = titleParam || (shapedInfo && shapedInfo.title) || (isAw ? awName : "") || (isAw ? stripAwPrefix(animeId) : animeId);
   if (isAw && isAwId(title)) title = stripAwPrefix(title);
   const episodes = (rows || []).map((row) => ({
     episode: row.Episode,
@@ -1689,15 +1756,25 @@ async function handleAnime(url) {
   if (isAw && awDetails) {
     const info = awDetails.details && typeof awDetails.details === "object" ? awDetails.details : {};
     const rating = awDetails.rating && typeof awDetails.rating === "object" ? awDetails.rating : {};
-    const story = String(awDetails.story || awDetails.description || info.story || "").trim();
+    const story = String(awDetails.story || awDetails.description || awDetails.overview || info.story || info.description || "").trim();
     const score = cleanScore(rating.rate || awDetails.average_rate);
     const aired = cleanAiredText(info.year || info.season || awDetails.season || "");
     const thumb = pickPoster(awDetails);
+    const tags = Array.isArray(awDetails.tags) ? awDetails.tags.filter((t) => typeof t === "string") : [];
     if (story) payload.synopsis = story;
     if (score) payload.score = score;
     if (aired) payload.aired = aired;
     if (thumb) payload.thumbnail = thumb;
-    if (awDetails.type) payload.type = awDetails.type;
+    if (awDetails.type) payload.type = normaliseTypeAr(awDetails.type);
+    if (tags.length) payload.genres = normaliseGenresAr(tags.join(" · "));
+  } else if (shapedInfo) {
+    if (shapedInfo.thumbnail) payload.thumbnail = shapedInfo.thumbnail;
+    if (shapedInfo.score) payload.score = shapedInfo.score;
+    if (shapedInfo.aired) payload.aired = shapedInfo.aired;
+    if (shapedInfo.type) payload.type = shapedInfo.type;
+    if (shapedInfo.genres) payload.genres = shapedInfo.genres;
+    if (shapedInfo.synopsis) payload.synopsis = shapedInfo.synopsis;
+    if (shapedInfo.episodes) payload.episodes_total = shapedInfo.episodes;
   }
   return jsonResponse(payload);
 }
@@ -1910,7 +1987,17 @@ async function proxyMega(info, request) {
   const upstream = await timedFetch(info.url, { headers: upstreamHeadersIn });
   if (![200, 206].includes(upstream.status) || !upstream.body) {
     const detail = await upstream.text().catch(() => "");
-    return jsonResponse({ error: `mega returned HTTP ${upstream.status}`, detail: detail.slice(0, 200) }, 502);
+    const isBandwidth = upstream.status === 509 || upstream.status === 429;
+    return jsonResponse(
+      {
+        error: isBandwidth
+          ? `خادم Mega تجاوز حد الباندويث مؤقتاً (HTTP ${upstream.status})`
+          : `mega returned HTTP ${upstream.status}`,
+        code: isBandwidth ? "BANDWIDTH_LIMIT" : "UPSTREAM_ERROR",
+        detail: detail.slice(0, 200),
+      },
+      502
+    );
   }
   const honored = upstream.status === 206;
   const skip = honored ? reqStart - alignedStart : reqStart;
