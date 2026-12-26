@@ -17,6 +17,17 @@ const state = {
   workerUrl: "",
   settingsOpen: false,
   applyingUrl: false,
+  view: "home",
+  typeFilter: "all",
+  homeEpisodes: [],
+  homeAnime: [],
+  favQuery: "",
+  favSort: "added",
+  synopsisCache: {},
+  heroSlides: [],
+  heroIndex: 0,
+  heroTimer: null,
+  heroPaused: false,
 };
 
 const QUALITY_KEY = "rokanime.quality";
@@ -186,7 +197,8 @@ function pctHtml(pct) {
 
 const GENRE_AR = {
   action: "أكشن", "اكشن": "أكشن",
-  adventure: "مغامرات", comedy: "كوميدي", drama: "دراما",
+  adventure: "مغامرات", "مغامرة": "مغامرات", "مغامرات": "مغامرات",
+  comedy: "كوميدي", drama: "دراما",
   fantasy: "خيال", "sci-fi": "خيال علمي", scifi: "خيال علمي", romance: "رومانسي",
   ecchi: "إيتشي", "ايتشي": "إيتشي",
   harem: "حريم",
@@ -427,11 +439,28 @@ function syncModalFavorite() {
 }
 
 function renderFavorites() {
-  const section = $("favorites-section");
   const grid = $("favorites-grid");
+  const empty = $("favorites-empty");
+  const toolbar = $("favorites-toolbar");
+  const count = $("favorites-count");
   if (!grid) return;
+  const q = String(state.favQuery || "").trim().toLowerCase();
+  let items = state.favoriteItems.slice();
+  if (q) {
+    items = items.filter((fav) =>
+      String(fav.title || "").toLowerCase().includes(q) ||
+      String(fav.genres || "").toLowerCase().includes(q)
+    );
+  }
+  if (state.favSort === "score") {
+    items.sort((a, b) => (parseFloat(formatScore(b.score)) || 0) - (parseFloat(formatScore(a.score)) || 0));
+  } else if (state.favSort === "newest") {
+    items.sort((a, b) => extractYear(b.aired) - extractYear(a.aired));
+  } else if (state.favSort === "title") {
+    items.sort((a, b) => String(a.title || "").localeCompare(String(b.title || ""), "en", { sensitivity: "base" }));
+  }
   grid.innerHTML = "";
-  state.favoriteItems.forEach((fav) => {
+  items.forEach((fav) => {
     grid.appendChild(
       animeCard({
         anime_id: fav.anime_id,
@@ -446,9 +475,17 @@ function renderFavorites() {
       })
     );
   });
-  if (section) section.classList.toggle("hidden", state.favoriteItems.length === 0);
-  const count = $("favorites-count");
-  if (count) count.textContent = state.favoriteItems.length ? `${state.favoriteItems.length} عنصر` : "";
+  if (empty) {
+    empty.classList.toggle("hidden", items.length > 0);
+    const p = empty.querySelector("p");
+    if (p) {
+      p.textContent = state.favoriteItems.length === 0
+        ? "قائمة المفضلة فارغة حالياً."
+        : "لا توجد نتائج مطابقة داخل المفضلة.";
+    }
+  }
+  if (toolbar) toolbar.classList.toggle("hidden", state.favoriteItems.length === 0);
+  if (count) count.textContent = state.favoriteItems.length ? `${items.length} من ${state.favoriteItems.length} عنصر` : "";
 }
 
 /* ------------------------------------------------------------------ cards */
@@ -461,13 +498,15 @@ function animeCard(item) {
   const genresText = shortGenres(item.genres);
   const scoreText = formatScore(item.score);
   const airedText = formatAiredAr(item.aired);
+  const typeLabel = formatTypeAr(item.type) || "";
+  const epLabel = item.episodes ? `${escapeHtml(String(item.episodes))} حلقة` : "";
   card.innerHTML = `
     <button class="fav-btn ${isFav ? "on" : ""}" type="button" title="المفضلة" aria-label="${isFav ? "إزالة من المفضلة" : "إضافة للمفضلة"}" aria-pressed="${isFav ? "true" : "false"}">${isFav ? "★" : "☆"}</button>
     <div class="poster" ${poster(item.thumbnail)}>
       ${item.source === "animewitcher" ? `<span class="source-pill">Anime Witcher</span>` : ""}
-      <div class="play-hint">${escapeHtml(formatTypeAr(item.type) || "أنمي")}${item.episodes ? " · " + escapeHtml(String(item.episodes)) + " حلقة" : ""}</div>
     </div>
     <div class="body">
+      ${(typeLabel || epLabel) ? `<div class="card-meta-badges">${typeLabel ? `<span class="card-type-badge">${escapeHtml(typeLabel)}</span>` : ""}${epLabel ? `<span class="card-ep-badge">${epLabel}</span>` : ""}</div>` : ""}
       <h3 class="title" dir="auto" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</h3>
       <div class="meta">
         ${scoreText ? `<span class="score-inline">★ ${escapeHtml(scoreText)}</span>` : ""}
@@ -616,6 +655,20 @@ function getWatch(animeId, episode) {
   return state.watch[watchKey(animeId, episode)] || null;
 }
 
+function lookupAnimeMeta(animeId) {
+  const id = String(animeId || "");
+  if (!id) return null;
+  if (state.player && state.player.anime && String(state.player.anime.anime_id) === id) return state.player.anime;
+  if (state.current && String(state.current.anime_id) === id) return state.current;
+  const fav = state.favoriteItems.find((x) => String(x.anime_id) === id);
+  if (fav) return fav;
+  const homeHit = state.homeAnime.find((x) => String(x.anime_id) === id);
+  if (homeHit) return homeHit;
+  const epHit = state.homeEpisodes.find((x) => x.anime && String(x.anime.anime_id) === id);
+  if (epHit) return epHit.anime;
+  return null;
+}
+
 function updateWatch(animeId, episode, position, duration, ended) {
   const key = watchKey(animeId, episode);
   const existing = state.watch[key] || {};
@@ -624,15 +677,15 @@ function updateWatch(animeId, episode, position, duration, ended) {
   const percent = dur > 0 ? (pos / dur) * 100 : 0;
   const reachedEnd = ended === true || (dur > 0 && percent >= WATCH_DONE_PERCENT);
   const watched = reachedEnd || existing.watched === true;
-  const current = state.current && state.current.anime_id === animeId ? state.current : {};
+  const meta = lookupAnimeMeta(animeId) || {};
   const entry = Object.assign({}, existing, {
     animeId, episode,
     position: reachedEnd ? 0 : pos,
     duration: dur || existing.duration || 0,
     watched,
     updatedAt: Date.now(),
-    title: existing.title || current.title || "",
-    thumbnail: existing.thumbnail || current.thumbnail || "",
+    title: existing.title || meta.title || String(animeId || ""),
+    thumbnail: existing.thumbnail || meta.thumbnail || "",
   });
   state.watch[key] = entry;
   saveWatchStore();
@@ -677,49 +730,68 @@ function formatClock(seconds) {
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function clearAllWatch() {
+  state.watch = {};
+  saveWatchStore();
+  renderContinueWatching();
+  toast("تم مسح سجل المشاهدة بالكامل");
+}
+
 function renderContinueWatching() {
-  const section = $("continue-section");
   const grid = $("continue-grid");
   const count = $("continue-count");
+  const empty = $("continue-empty");
+  const clearBtn = $("continue-clear-all");
   if (!grid) return;
   const entries = Object.values(state.watch)
-    .filter((entry) => isResumable(entry))
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-    .slice(0, 12);
+    .filter((entry) => entry && entry.animeId)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   grid.innerHTML = "";
   entries.forEach((entry) => {
+    const meta = lookupAnimeMeta(entry.animeId) || {};
+    const title = entry.title || meta.title || entry.animeId;
+    const thumbnail = entry.thumbnail || meta.thumbnail || "";
     const card = document.createElement("article");
     card.className = "continue-card";
-    const percent = Math.round(watchPercent(entry));
+    const isWatched = entry.watched === true;
+    const percent = isWatched ? 100 : Math.round(watchPercent(entry));
+    const statusText = isWatched
+      ? `تمت المشاهدة`
+      : `استكمال من <span dir="ltr">${formatClock(entry.position)}</span> · ${pctHtml(percent)}`;
     card.innerHTML = `
-      <div class="thumb" ${poster(entry.thumbnail)}></div>
+      <div class="thumb" ${poster(thumbnail)}></div>
       <div class="info">
-        <p class="name" dir="auto">${escapeHtml(entry.title || "—")}</p>
+        <p class="name" dir="auto">${escapeHtml(title)}</p>
         <span class="ep">${epLabelHtml(entry.episode)}</span>
-        <span class="pct">استكمال من <span dir="ltr">${formatClock(entry.position)}</span> · ${pctHtml(percent)}</span>
+        <span class="pct">${statusText}</span>
         <div class="wp-bar"><i style="width:${percent}%"></i></div>
       </div>
-      <button class="remove" title="إزالة من متابعة المشاهدة" aria-label="إزالة">✕</button>`;
+      <button class="remove" type="button" title="إزالة من متابعة المشاهدة" aria-label="إزالة">✕</button>`;
     card.addEventListener("click", (event) => {
       if (event.target.closest(".remove")) return;
-      openPlayer({ anime_id: entry.animeId, title: entry.title || "", thumbnail: entry.thumbnail || "" }, entry.episode);
+      openPlayer({ anime_id: entry.animeId, title, thumbnail }, entry.episode, {
+        resumeAt: isWatched ? 0 : (Number(entry.position) || 0),
+      });
     });
     card.querySelector(".remove").addEventListener("click", (event) => {
       event.stopPropagation();
       removeWatch(entry.animeId, entry.episode);
       renderContinueWatching();
+      toast("تم حذف العنصر من السجل");
     });
     grid.appendChild(card);
   });
-  if (section) section.classList.toggle("hidden", entries.length === 0);
-  if (count) count.textContent = entries.length ? `${entries.length} حلقة` : "";
+  if (empty) empty.classList.toggle("hidden", entries.length > 0);
+  if (clearBtn) clearBtn.classList.toggle("hidden", entries.length === 0);
+  if (count) count.textContent = entries.length ? `${entries.length} عنصر` : "";
 }
 
 /* ----------------------------------------------------------- inline player */
 
-function watchUrl(animeId, episode, title, download = false, qualityOverride = null) {
+function watchUrl(animeId, episode, title, download = false, qualityOverride = null, alt = false) {
   const params = { animeId, episode, quality: effectiveQuality(qualityOverride), title: title || "" };
   if (download) params.download = "1";
+  if (alt) params.alt = "1";
   return workerUrl("/api/watch", params);
 }
 
@@ -834,6 +906,7 @@ function showPlayerOverlay(mode, message, posterUrl) {
   const spinner = $("player-spinner");
   const msg = $("player-overlay-msg");
   const retry = $("player-retry");
+  const altBtn = $("player-alt-source");
   const fallbackQ = $("player-fallback-q");
   if (!overlay) return;
   if (mode === "hide") {
@@ -848,6 +921,11 @@ function showPlayerOverlay(mode, message, posterUrl) {
   if (spinner) spinner.classList.toggle("hidden", mode !== "loading");
   if (msg) msg.textContent = message || (mode === "loading" ? "جارٍ تحميل الفيديو…" : "تعذر تشغيل الحلقة");
   if (retry) retry.classList.toggle("hidden", mode !== "error");
+  if (altBtn) {
+    const isAltNow = Boolean(state.player && state.player.alt);
+    altBtn.textContent = isAltNow ? "العودة للسيرفر الأساسي" : "سيرفر بديل";
+    altBtn.classList.toggle("hidden", mode !== "error");
+  }
   if (fallbackQ) {
     const curQ = effectiveQuality();
     fallbackQ.classList.toggle("hidden", mode !== "error" || curQ === "sd");
@@ -864,7 +942,7 @@ function startPlayerTimeout(sourceKey) {
     $("player-status").textContent = "";
     showPlayerOverlay(
       "error",
-      "لم يبدأ تشغيل الحلقة خلال 10 ثوانٍ. قد يكون السيرفر مزدحماً أو محجوباً (مثل حد الباندويث في Mega). جرّب إعادة المحاولة أو جودة أقل.",
+      "لم يبدأ تشغيل الحلقة خلال 10 ثوانٍ. قد يكون السيرفر مزدحماً أو محجوباً (مثل حد الباندويث في Mega). جرّب إعادة المحاولة أو سيرفراً بديلاً أو جودة أقل.",
       state.player.anime.thumbnail
     );
   }, PLAYER_TIMEOUT_MS);
@@ -872,7 +950,7 @@ function startPlayerTimeout(sourceKey) {
 
 function buildShareUrl(paramsObj) {
   const url = new URL(window.location.href);
-  ["anime", "ep", "title", "source", "q", "genre", "year", "sort", "shown"].forEach((k) => url.searchParams.delete(k));
+  ["view", "type", "anime", "ep", "title", "source", "q", "genre", "year", "sort", "shown"].forEach((k) => url.searchParams.delete(k));
   Object.entries(paramsObj || {}).forEach(([k, v]) => {
     if (v !== undefined && v !== null && String(v) !== "") url.searchParams.set(k, String(v));
   });
@@ -889,9 +967,10 @@ function pushUrlState(paramsObj) {
 function openPlayer(anime, episode, opts = {}) {
   const video = $("player-video");
   if (!video) return;
+  const useAlt = Boolean(opts.alt);
   let src;
   try {
-    src = watchUrl(anime.anime_id, episode, anime.title, false, opts.quality || null);
+    src = watchUrl(anime.anime_id, episode, anime.title, false, opts.quality || null, useAlt);
   } catch (error) {
     toast(error.message);
     return;
@@ -900,7 +979,7 @@ function openPlayer(anime, episode, opts = {}) {
   const resumeAt = opts.resumeAt !== undefined
     ? Number(opts.resumeAt) || 0
     : (isResumable(existing) ? Number(existing.position) || 0 : 0);
-  const sourceKey = `${anime.anime_id}|${episode}|${Date.now()}`;
+  const sourceKey = `${anime.anime_id}|${episode}|${useAlt ? "alt" : "pri"}|${Date.now()}`;
   state.player = {
     anime: {
       anime_id: anime.anime_id,
@@ -912,6 +991,7 @@ function openPlayer(anime, episode, opts = {}) {
       genres: anime.genres || "",
     },
     episode,
+    alt: useAlt,
     resumeAt,
     lastSaved: Date.now(),
     sourceKey,
@@ -1032,6 +1112,7 @@ function closePlayer(opts = {}) {
   clearPlayerTimeout();
   showPlayerOverlay("hide");
   releaseWakeLock();
+  exitPlayerFullscreenSafe();
   if (state.player) persistPlayer(false);
   const video = $("player-video");
   if (video) {
@@ -1046,40 +1127,125 @@ function closePlayer(opts = {}) {
   if (!opts.skipHistory) {
     if (state.current && !$("modal").classList.contains("hidden")) {
       pushUrlState({ anime: state.current.anime_id, title: state.current.title || "", source: state.current.source || "" });
+    } else if (state.view === "favorites" || state.view === "continue") {
+      pushUrlState({ view: state.view });
     } else if (prevAnime && $("search-section") && !$("search-section").classList.contains("hidden")) {
       pushUrlState({
         q: $("search-input")?.value.trim() || "",
         genre: $("filter-genre")?.value || "",
         year: $("filter-year")?.value || "",
+        type: state.typeFilter !== "all" ? state.typeFilter : "",
+        sort: state.searchSort !== "relevance" ? state.searchSort : "",
       });
     } else {
-      pushUrlState({});
+      pushUrlState({ type: state.typeFilter !== "all" ? state.typeFilter : "" });
     }
   }
 }
 
-function togglePlayerFullscreen() {
+function isPlayerFullscreenActive() {
+  const container = $("player");
+  return Boolean(
+    document.fullscreenElement ||
+    document.webkitFullscreenElement ||
+    (container && container.classList.contains("is-expanded"))
+  );
+}
+
+function syncFullscreenButtons() {
+  const active = isPlayerFullscreenActive();
+  const label = active ? "الخروج من ملء الشاشة" : "ملء الشاشة";
+  const icon = active ? "✕" : "⛶";
+  ["player-fullscreen", "player-fs-float"].forEach((id) => {
+    const btn = $(id);
+    if (!btn) return;
+    btn.textContent = icon;
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+  });
+}
+
+function lockLandscapeOrientation() {
+  try {
+    if (screen.orientation && typeof screen.orientation.lock === "function") {
+      screen.orientation.lock("landscape").catch(() => undefined);
+    }
+  } catch (error) {
+    /* not supported on all browsers */
+  }
+}
+
+function unlockOrientation() {
+  try {
+    if (screen.orientation && typeof screen.orientation.unlock === "function") {
+      screen.orientation.unlock();
+    }
+  } catch (error) {
+    /* ignore */
+  }
+}
+
+function exitPlayerFullscreenSafe() {
+  const container = $("player");
+  const video = $("player-video");
+  const savedTime = video ? Number(video.currentTime) || 0 : 0;
+  if (container) container.classList.remove("is-expanded");
+  unlockOrientation();
+  const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+  if (fsEl) {
+    const exitFn = document.exitFullscreen || document.webkitExitFullscreen;
+    if (exitFn) {
+      Promise.resolve(exitFn.call(document)).catch(() => undefined);
+    }
+  }
+  if (video && savedTime > 0 && Math.abs((Number(video.currentTime) || 0) - savedTime) > 1) {
+    try { video.currentTime = savedTime; } catch (error) { /* ignore */ }
+  }
+  syncFullscreenButtons();
+}
+
+async function togglePlayerFullscreen() {
   const video = $("player-video");
   const container = $("player");
-  if (!video) return;
-  // iOS Safari: only the <video> element can enter native fullscreen, via this call.
+  if (!video || !container) return;
+  const savedTime = Number(video.currentTime) || 0;
+
+  if (isPlayerFullscreenActive()) {
+    exitPlayerFullscreenSafe();
+    return;
+  }
+
+  const reqFn = container.requestFullscreen || container.webkitRequestFullscreen || container.msRequestFullscreen;
+  if (reqFn) {
+    try {
+      await Promise.resolve(reqFn.call(container));
+      lockLandscapeOrientation();
+      syncFullscreenButtons();
+      return;
+    } catch (error) {
+      /* fall through to expanded mode or iOS video fullscreen */
+    }
+  }
+
+  // iOS Safari fallback: native <video> fullscreen
   if (typeof video.webkitEnterFullscreen === "function") {
     try {
       video.webkitEnterFullscreen();
+      syncFullscreenButtons();
       return;
     } catch (error) {
-      /* fall through to element fullscreen */
+      /* fall through to viewport-expanded fallback */
     }
   }
-  if (document.fullscreenElement) {
-    if (document.exitFullscreen) document.exitFullscreen();
-    return;
+
+  // Guaranteed viewport-expanded fallback when real fullscreen is refused/unsupported
+  container.classList.add("is-expanded");
+  lockLandscapeOrientation();
+  if (savedTime > 0 && Math.abs((Number(video.currentTime) || 0) - savedTime) > 1) {
+    try { video.currentTime = savedTime; } catch (error) { /* ignore */ }
   }
-  if (container.requestFullscreen) {
-    container.requestFullscreen().catch(() => undefined);
-  } else if (container.webkitRequestFullscreen) {
-    container.webkitRequestFullscreen();
-  }
+  syncFullscreenButtons();
+  toast("تم تفعيل وضع المشغّل الموسّع (المتصفح منع ملء الشاشة الأصلي)");
 }
 
 function wirePlayer() {
@@ -1117,11 +1283,41 @@ function wirePlayer() {
   });
   $("player-close").addEventListener("click", () => closePlayer());
   $("player-fullscreen").addEventListener("click", togglePlayerFullscreen);
+  $("player-fs-float")?.addEventListener("click", togglePlayerFullscreen);
+  document.addEventListener("fullscreenchange", () => {
+    if (!document.fullscreenElement) unlockOrientation();
+    syncFullscreenButtons();
+  });
+  document.addEventListener("webkitfullscreenchange", () => {
+    if (!document.webkitFullscreenElement) unlockOrientation();
+    syncFullscreenButtons();
+  });
+  let lastTapAt = 0;
+  video.addEventListener("dblclick", (event) => {
+    event.preventDefault();
+    togglePlayerFullscreen();
+  });
+  video.addEventListener("touchend", (event) => {
+    const now = Date.now();
+    if (now - lastTapAt < 300 && event.touches.length === 0) {
+      event.preventDefault();
+      togglePlayerFullscreen();
+    }
+    lastTapAt = now;
+  }, { passive: false });
   $("player-retry")?.addEventListener("click", () => {
     if (!state.player) return;
-    const { anime, episode } = state.player;
+    const { anime, episode, alt } = state.player;
     const resumeAt = Math.max(0, Number(video.currentTime) || state.player.resumeAt || 0);
-    openPlayer(anime, episode, { resumeAt, skipHistory: true });
+    openPlayer(anime, episode, { resumeAt, alt: Boolean(alt), skipHistory: true });
+  });
+  $("player-alt-source")?.addEventListener("click", () => {
+    if (!state.player) return;
+    const { anime, episode, alt } = state.player;
+    const nextAlt = !alt;
+    const resumeAt = Math.max(0, Number(video.currentTime) || state.player.resumeAt || 0);
+    toast(nextAlt ? "جارٍ التبديل إلى السيرفر البديل…" : "جارٍ العودة إلى السيرفر الأساسي…");
+    openPlayer(anime, episode, { resumeAt, alt: nextAlt, skipHistory: true });
   });
   $("player-fallback-q")?.addEventListener("click", () => {
     if (!state.player) return;
@@ -1235,6 +1431,52 @@ function paintModalHeader(item) {
   }
 }
 
+function stripHtmlText(html) {
+  return String(html || "")
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+async function fetchAnilistSynopsisClient(title) {
+  const clean = String(title || "").trim();
+  if (!clean) return "";
+  const key = clean.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(state.synopsisCache, key)) {
+    return state.synopsisCache[key];
+  }
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+  try {
+    const query = `query ($search: String) { Media(search: $search, type: ANIME) { description(asHtml: false) } }`;
+    const res = await fetch("https://graphql.anilist.co", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ query, variables: { search: clean } }),
+      signal: controller ? controller.signal : undefined,
+    });
+    if (!res.ok) {
+      state.synopsisCache[key] = "";
+      return "";
+    }
+    const json = await res.json();
+    const desc = stripHtmlText(json && json.data && json.data.Media && json.data.Media.description);
+    state.synopsisCache[key] = desc;
+    return desc;
+  } catch (error) {
+    state.synopsisCache[key] = "";
+    return "";
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function openAnime(item, opts = {}) {
   state.current = Object.assign({}, item);
   paintModalHeader(state.current);
@@ -1274,6 +1516,14 @@ async function openAnime(item, opts = {}) {
     syncModalFavorite();
     state.episodesCache[item.anime_id] = data.episodes || [];
     renderEpisodes(data.episodes || []);
+    if (!state.current.synopsis && state.current.title) {
+      const targetId = state.current.anime_id;
+      fetchAnilistSynopsisClient(state.current.title).then((desc) => {
+        if (!desc || !state.current || state.current.anime_id !== targetId) return;
+        state.current.synopsis = desc;
+        paintModalHeader(state.current);
+      });
+    }
   } catch (error) {
     if (!state.current || state.current.anime_id !== item.anime_id) return;
     grid.innerHTML = `<div class="state-box error"><p>تعذر تحميل الحلقات: ${escapeHtml(error.message)}</p><button type="button" class="ghost small" id="episodes-retry">إعادة المحاولة</button></div>`;
@@ -1403,6 +1653,102 @@ async function loadRecommendations() {
   }
 }
 
+function classifyItemType(item) {
+  const t = formatTypeAr(item && item.type).toLowerCase();
+  if (t === "فيلم" || t === "movie" || t === "film") return "movie";
+  return "series";
+}
+
+function matchesTypeFilter(item, filter) {
+  if (!filter || filter === "all") return true;
+  return classifyItemType(item) === filter;
+}
+
+function countByType(items) {
+  const res = { all: 0, series: 0, movie: 0 };
+  (items || []).forEach((item) => {
+    if (!item) return;
+    res.all += 1;
+    if (classifyItemType(item) === "movie") res.movie += 1;
+    else res.series += 1;
+  });
+  return res;
+}
+
+function updateTypeTabsUI() {
+  const active = state.typeFilter || "all";
+  const homeCounts = countByType(state.homeAnime);
+  const searchCounts = countByType(state.searchResults);
+
+  document.querySelectorAll("#home-type-tabs .type-tab").forEach((el) => {
+    const t = el.dataset.type || "all";
+    const isActive = t === active;
+    el.classList.toggle("active", isActive);
+    el.setAttribute("aria-selected", isActive ? "true" : "false");
+    el.href = t === "all" ? "./" : `./?type=${encodeURIComponent(t)}`;
+  });
+  ["all", "series", "movie"].forEach((t) => {
+    const span = document.querySelector(`[data-home-count="${t}"]`);
+    if (span) span.textContent = homeCounts.all ? `(${homeCounts[t]})` : "";
+  });
+
+  const q = $("search-input")?.value.trim() || "";
+  const g = $("filter-genre")?.value || "";
+  const y = $("filter-year")?.value || "";
+  document.querySelectorAll("#search-type-tabs .type-tab").forEach((el) => {
+    const t = el.dataset.type || "all";
+    const isActive = t === active;
+    el.classList.toggle("active", isActive);
+    el.setAttribute("aria-selected", isActive ? "true" : "false");
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (g) params.set("genre", g);
+    if (y) params.set("year", y);
+    if (t !== "all") params.set("type", t);
+    if (state.searchSort && state.searchSort !== "relevance") params.set("sort", state.searchSort);
+    el.href = params.toString() ? `./?${params.toString()}` : "./";
+  });
+  ["all", "series", "movie"].forEach((t) => {
+    const span = document.querySelector(`[data-count-for="${t}"]`);
+    if (span) span.textContent = searchCounts.all ? `(${searchCounts[t]})` : "";
+  });
+}
+
+function renderHomeLists() {
+  const episodesList = $("episodes-list");
+  const animeGrid = $("anime-grid");
+  const epCount = $("episodes-count");
+  const anCount = $("anime-count");
+  const filter = state.typeFilter || "all";
+
+  if (episodesList) {
+    const eps = state.homeEpisodes.filter((entry) => matchesTypeFilter(entry.anime, filter));
+    episodesList.innerHTML = "";
+    eps.forEach((entry) => episodesList.appendChild(episodeRow(entry)));
+    if (!eps.length) {
+      episodesList.innerHTML = state.homeEpisodes.length
+        ? `<div class="state-box"><p>لا توجد حلقات جديدة من هذا النوع حالياً.</p></div>`
+        : `<div class="state-box error"><p>تعذر تحميل الحلقات الجديدة.</p><button type="button" class="ghost small home-retry">إعادة المحاولة</button></div>`;
+    }
+    if (epCount) epCount.textContent = eps.length ? `${eps.length} حلقة` : "الأحدث من الموقع";
+  }
+
+  if (animeGrid) {
+    const list = state.homeAnime.filter((item) => matchesTypeFilter(item, filter));
+    animeGrid.innerHTML = "";
+    list.forEach((item) => animeGrid.appendChild(animeCard(item)));
+    if (!list.length) {
+      animeGrid.innerHTML = state.homeAnime.length
+        ? `<div class="state-box"><p>لا توجد عناصر من هذا النوع حالياً.</p></div>`
+        : `<div class="state-box error"><p>تعذر تحميل الأنميات الجديدة.</p><button type="button" class="ghost small home-retry">إعادة المحاولة</button></div>`;
+    }
+    if (anCount) anCount.textContent = list.length ? `${list.length} عنصر` : "أضيفت حديثًا";
+  }
+
+  document.querySelectorAll(".home-retry").forEach((btn) => btn.addEventListener("click", loadHome));
+  updateTypeTabsUI();
+}
+
 async function loadHome() {
   if (!workerBase()) {
     showWorkerNeeded();
@@ -1418,19 +1764,10 @@ async function loadHome() {
   }
   try {
     const data = await api("/api/home");
-    episodesList.innerHTML = "";
-    (data.new_episodes || []).forEach((entry) => episodesList.appendChild(episodeRow(entry)));
-    if (!(data.new_episodes || []).length) {
-      episodesList.innerHTML = `<div class="state-box error"><p>تعذر تحميل الحلقات الجديدة.</p><button type="button" class="ghost small home-retry">إعادة المحاولة</button></div>`;
-    }
-    animeGrid.innerHTML = "";
-    const newAnimeList = data.new_anime || [];
-    newAnimeList.forEach((item) => animeGrid.appendChild(animeCard(item)));
-    if (!newAnimeList.length) {
-      animeGrid.innerHTML = `<div class="state-box error"><p>تعذر تحميل الأنميات الجديدة.</p><button type="button" class="ghost small home-retry">إعادة المحاولة</button></div>`;
-    }
-    renderHeroAndTopRated(newAnimeList);
-    document.querySelectorAll(".home-retry").forEach((btn) => btn.addEventListener("click", loadHome));
+    state.homeEpisodes = Array.isArray(data.new_episodes) ? data.new_episodes : [];
+    state.homeAnime = Array.isArray(data.new_anime) ? data.new_anime : [];
+    renderHomeLists();
+    renderHeroSlider(state.homeAnime);
     if (data.errors && Object.keys(data.errors).length) console.warn("home errors", data.errors);
   } catch (error) {
     const errHtml = `<div class="state-box error"><p>تعذر تحميل الصفحة: ${escapeHtml(error.message)}</p><button type="button" class="primary small home-retry">إعادة المحاولة</button></div>`;
@@ -1440,70 +1777,114 @@ async function loadHome() {
   }
 }
 
-function renderHeroAndTopRated(items) {
-  const list = Array.isArray(items) ? items.filter((x) => x && x.anime_id) : [];
-  const scored = list
-    .map((item) => ({ item, score: parseFloat(formatScore(item.score)) || 0 }))
-    .sort((a, b) => b.score - a.score);
+function stopHeroAuto() {
+  if (state.heroTimer) {
+    clearInterval(state.heroTimer);
+    state.heroTimer = null;
+  }
+}
 
+function goHeroSlide(index) {
+  const total = state.heroSlides.length;
+  if (total < 5) return;
+  state.heroIndex = ((index % total) + total) % total;
+  const track = $("hero-track");
+  if (track) track.style.transform = `translateX(-${state.heroIndex * 100}%)`;
+  document.querySelectorAll("#hero-dots .hero-dot").forEach((dot, i) => {
+    const active = i === state.heroIndex;
+    dot.classList.toggle("active", active);
+    dot.setAttribute("aria-selected", active ? "true" : "false");
+  });
+}
+
+function startHeroAuto() {
+  stopHeroAuto();
+  if (state.heroSlides.length < 5 || state.heroPaused) return;
+  state.heroTimer = setInterval(() => {
+    if (document.hidden || state.heroPaused || state.view !== "home" || document.body.classList.contains("searching")) return;
+    goHeroSlide(state.heroIndex + 1);
+  }, 6000);
+}
+
+function renderHeroSlider(items) {
   const heroSec = $("hero-section");
-  const featured = scored.find((x) => x.item.thumbnail) || scored[0];
-  if (heroSec && featured) {
-    const item = featured.item;
-    const bg = $("hero-bg");
-    const art = $("hero-art");
-    if (bg) {
-      bg.style.backgroundImage = item.thumbnail
-        ? `url('${String(item.thumbnail).replace(/'/g, "%27")}')`
-        : "";
-    }
-    if (art) {
-      art.style.backgroundImage = item.thumbnail
-        ? `url('${String(item.thumbnail).replace(/'/g, "%27")}')`
-        : "";
-      art.classList.toggle("hidden", !item.thumbnail);
-    }
-    const titleEl = $("hero-title");
-    if (titleEl) titleEl.textContent = item.title || item.anime_id;
-    const badgesEl = $("hero-badges");
-    if (badgesEl) {
-      const scoreText = formatScore(item.score);
-      const airedText = formatAiredAr(item.aired);
-      const parts = [];
-      if (scoreText) parts.push(`<span class="meta-badge score">★ ${escapeHtml(scoreText)}</span>`);
-      if (airedText) parts.push(`<span class="meta-badge">${escapeHtml(airedText)}</span>`);
-      if (item.type) parts.push(`<span class="meta-badge">${escapeHtml(formatTypeAr(item.type))}</span>`);
-      if (item.episodes) parts.push(`<span class="meta-badge">${escapeHtml(String(item.episodes))} حلقة</span>`);
-      badgesEl.innerHTML = parts.join("");
-    }
-    const genresEl = $("hero-genres");
-    if (genresEl) genresEl.textContent = formatGenresAr(item.genres, 4);
-    const watchBtn = $("hero-watch");
-    if (watchBtn) watchBtn.onclick = () => openAnime(item);
-    const trailerBtn = $("hero-trailer");
-    if (trailerBtn) {
-      trailerBtn.onclick = async () => {
-        await openAnime(item);
-        loadTrailer(true);
-      };
-    }
-    heroSec.classList.remove("hidden");
-  } else if (heroSec) {
+  const track = $("hero-track");
+  const dots = $("hero-dots");
+  if (!heroSec || !track || !dots) return;
+
+  const unique = [];
+  const seen = new Set();
+  (Array.isArray(items) ? items : [])
+    .filter((x) => x && x.anime_id && x.thumbnail)
+    .sort((a, b) => (parseFloat(formatScore(b.score)) || 0) - (parseFloat(formatScore(a.score)) || 0))
+    .forEach((item) => {
+      if (seen.has(item.anime_id)) return;
+      seen.add(item.anime_id);
+      unique.push(item);
+    });
+
+  const slides = unique.slice(0, 7);
+  state.heroSlides = slides;
+  if (slides.length < 5) {
+    stopHeroAuto();
     heroSec.classList.add("hidden");
+    track.innerHTML = "";
+    dots.innerHTML = "";
+    return;
   }
 
-  const topSec = $("top-rated-section");
-  const topGrid = $("top-rated-grid");
-  if (topSec && topGrid) {
-    const topItems = scored.filter((x) => x.score > 0).slice(0, 12).map((x) => x.item);
-    topGrid.innerHTML = "";
-    if (topItems.length >= 3) {
-      topItems.forEach((item) => topGrid.appendChild(animeCard(item)));
-      topSec.classList.remove("hidden");
-    } else {
-      topSec.classList.add("hidden");
-    }
-  }
+  track.innerHTML = "";
+  dots.innerHTML = "";
+  slides.forEach((item, idx) => {
+    const scoreText = formatScore(item.score);
+    const airedText = formatAiredAr(item.aired);
+    const typeText = formatTypeAr(item.type);
+    const badges = [
+      scoreText ? `<span class="meta-badge score">★ ${escapeHtml(scoreText)}</span>` : "",
+      airedText ? `<span class="meta-badge">${escapeHtml(airedText)}</span>` : "",
+      typeText ? `<span class="meta-badge">${escapeHtml(typeText)}</span>` : "",
+    ].filter(Boolean).join("");
+    const href = `./?anime=${encodeURIComponent(item.anime_id)}&title=${encodeURIComponent(item.title || "")}&source=${encodeURIComponent(item.source || "animeify")}`;
+    const slide = document.createElement("div");
+    slide.className = "hero-slide";
+    slide.innerHTML = `
+      <div class="hero-bg" style="background-image:url('${String(item.thumbnail).replace(/'/g, "%27")}')"></div>
+      <div class="hero-inner">
+        <div class="hero-copy">
+          <span class="hero-kicker">اختيار مميز</span>
+          <h2 dir="auto">${escapeHtml(item.title || item.anime_id)}</h2>
+          <div class="modal-badges">${badges}</div>
+          <p class="hero-genres">${escapeHtml(formatGenresAr(item.genres, 4))}</p>
+          <div class="hero-actions">
+            <a href="${href}" class="hero-watch-link">مشاهدة</a>
+          </div>
+        </div>
+        <div class="hero-art" style="background-image:url('${String(item.thumbnail).replace(/'/g, "%27")}')"></div>
+      </div>`;
+    slide.querySelector(".hero-watch-link")?.addEventListener("click", (event) => {
+      event.preventDefault();
+      openAnime(item);
+    });
+    track.appendChild(slide);
+
+    const dot = document.createElement("button");
+    dot.type = "button";
+    dot.className = `hero-dot${idx === 0 ? " active" : ""}`;
+    dot.setAttribute("role", "tab");
+    dot.setAttribute("aria-label", `الشريحة ${idx + 1}: ${item.title || ""}`);
+    dot.setAttribute("aria-selected", idx === 0 ? "true" : "false");
+    dot.addEventListener("click", () => {
+      state.heroPaused = true;
+      goHeroSlide(idx);
+    });
+    dots.appendChild(dot);
+  });
+
+  state.heroIndex = 0;
+  state.heroPaused = false;
+  heroSec.classList.remove("hidden");
+  goHeroSlide(0);
+  startHeroAuto();
 }
 
 function showWorkerNeeded() {
@@ -1621,13 +2002,18 @@ function renderSearchResults() {
   const countEl = $("search-count");
   const moreWrap = $("search-more-wrap");
   if (!grid) return;
-  const sorted = sortSearchItems(state.searchResults, state.searchSort || "relevance");
+  updateTypeTabsUI();
+  const filtered = state.searchResults.filter((item) => matchesTypeFilter(item, state.typeFilter));
+  const sorted = sortSearchItems(filtered, state.searchSort || "relevance");
   const total = sorted.length;
   const visible = sorted.slice(0, state.searchShown);
   grid.innerHTML = "";
   visible.forEach((item) => grid.appendChild(animeCard(item)));
   if (countEl) {
     countEl.textContent = total ? `عرض ${visible.length} من ${total} نتيجة` : "0 نتيجة";
+  }
+  if (!total && state.searchResults.length > 0) {
+    grid.innerHTML = `<div class="state-box"><p>لا توجد نتائج مطابقة لهذا النوع.</p></div>`;
   }
   if (moreWrap) {
     moreWrap.classList.toggle("hidden", visible.length >= total);
@@ -1667,16 +2053,18 @@ async function runSearch(query, genre, year, options = {}) {
       q,
       genre: g,
       year: y,
+      type: state.typeFilter !== "all" ? state.typeFilter : "",
       sort: state.searchSort && state.searchSort !== "relevance" ? state.searchSort : "",
       shown: state.searchShown > SEARCH_PAGE_SIZE ? state.searchShown : "",
     });
   }
   const seq = ++state.searchSeq;
+  setView("home", { skipHistory: true });
   setSearchingMode(true);
   section.classList.remove("hidden");
   renderFilterChips(q, g, y);
   if (hint) hint.classList.add("hidden");
-  if (countEl) countEl.textContent = "جارٍ البحث…";
+  if (countEl) countEl.textContent = "";
   if (moreWrap) moreWrap.classList.add("hidden");
   grid.innerHTML = `<div class="state-box"><div class="spinner small"></div><span>جارٍ البحث…</span></div>`;
   try {
@@ -1835,13 +2223,60 @@ async function testWorker(value) {
 
 /* ------------------------------------------------------------------- wire */
 
+function setView(view, opts = {}) {
+  const next = view === "favorites" || view === "continue" ? view : "home";
+  state.view = next;
+  document.body.classList.toggle("view-favorites", next === "favorites");
+  document.body.classList.toggle("view-continue", next === "continue");
+  $("favorites-page")?.classList.toggle("hidden", next !== "favorites");
+  $("continue-page")?.classList.toggle("hidden", next !== "continue");
+  document.querySelectorAll("[data-bnav]").forEach((el) => {
+    const active = el.dataset.bnav === next;
+    el.classList.toggle("active", active);
+    if (active) el.setAttribute("aria-current", "page");
+    else el.removeAttribute("aria-current");
+  });
+  if (next === "favorites") renderFavorites();
+  if (next === "continue") renderContinueWatching();
+  if (!opts.skipHistory) {
+    if (next === "favorites" || next === "continue") pushUrlState({ view: next });
+    else pushUrlState({ type: state.typeFilter !== "all" ? state.typeFilter : "" });
+  }
+}
+
+function setTypeFilter(type, opts = {}) {
+  const clean = type === "series" || type === "movie" ? type : "all";
+  state.typeFilter = clean;
+  updateTypeTabsUI();
+  if (document.body.classList.contains("searching")) {
+    state.searchShown = SEARCH_PAGE_SIZE;
+    renderSearchResults();
+    if (!opts.skipHistory) {
+      pushUrlState({
+        q: $("search-input")?.value.trim() || "",
+        genre: $("filter-genre")?.value || "",
+        year: $("filter-year")?.value || "",
+        type: clean !== "all" ? clean : "",
+        sort: state.searchSort !== "relevance" ? state.searchSort : "",
+      });
+    }
+  } else {
+    renderHomeLists();
+    if (!opts.skipHistory) {
+      pushUrlState({ type: clean !== "all" ? clean : "" });
+    }
+  }
+}
+
 function goHome() {
   if (state.player) closePlayer({ skipHistory: true });
   closeModal({ skipHistory: true });
   openSettings(false);
   state.searchSeq += 1;
   state.searchResults = [];
+  state.typeFilter = "all";
   setSearchingMode(false);
+  setView("home", { skipHistory: true });
   const searchSection = $("search-section");
   if (searchSection) searchSection.classList.add("hidden");
   if ($("search-input")) $("search-input").value = "";
@@ -1852,6 +2287,7 @@ function goHome() {
   if ($("search-more-wrap")) $("search-more-wrap").classList.add("hidden");
   if ($("search-grid")) $("search-grid").innerHTML = "";
   renderFilterChips("", "", "");
+  renderHomeLists();
   pushUrlState({});
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -1863,6 +2299,8 @@ function applyUrlFromLocation() {
   } catch (error) {
     return;
   }
+  const view = (params.get("view") || "home").trim();
+  const type = (params.get("type") || "all").trim();
   const animeId = (params.get("anime") || "").trim();
   const ep = (params.get("ep") || "").trim();
   const title = (params.get("title") || "").trim();
@@ -1875,15 +2313,23 @@ function applyUrlFromLocation() {
 
   state.applyingUrl = true;
   try {
+    state.typeFilter = type === "series" || type === "movie" ? type : "all";
     if (animeId && ep) {
       closeModal({ skipHistory: true });
       openPlayer({ anime_id: animeId, title: title || animeId, source }, ep, { skipHistory: true });
     } else if (animeId) {
       if (state.player) closePlayer({ skipHistory: true });
       openAnime({ anime_id: animeId, title: title || animeId, source }, { skipHistory: true });
+    } else if (view === "favorites" || view === "continue") {
+      if (state.player) closePlayer({ skipHistory: true });
+      if ($("modal") && !$("modal").classList.contains("hidden")) closeModal({ skipHistory: true });
+      setSearchingMode(false);
+      $("search-section")?.classList.add("hidden");
+      setView(view, { skipHistory: true });
     } else {
       if (state.player) closePlayer({ skipHistory: true });
       if ($("modal") && !$("modal").classList.contains("hidden")) closeModal({ skipHistory: true });
+      setView("home", { skipHistory: true });
       if (q || genre || year) {
         state.searchSort = sort;
         if ($("search-sort")) $("search-sort").value = sort;
@@ -1892,7 +2338,9 @@ function applyUrlFromLocation() {
         if ($("filter-year")) $("filter-year").value = year;
         runSearch(q, genre, year, { skipHistory: true, initialShown: shown });
       } else {
-        runSearch("", "", "", { skipHistory: true });
+        setSearchingMode(false);
+        $("search-section")?.classList.add("hidden");
+        renderHomeLists();
       }
     }
   } finally {
@@ -1950,6 +2398,7 @@ function wire() {
       q: $("search-input")?.value.trim() || "",
       genre: $("filter-genre")?.value || "",
       year: $("filter-year")?.value || "",
+      type: state.typeFilter !== "all" ? state.typeFilter : "",
       sort: state.searchSort !== "relevance" ? state.searchSort : "",
     });
     renderSearchResults();
@@ -1960,32 +2409,54 @@ function wire() {
       q: $("search-input")?.value.trim() || "",
       genre: $("filter-genre")?.value || "",
       year: $("filter-year")?.value || "",
+      type: state.typeFilter !== "all" ? state.typeFilter : "",
       sort: state.searchSort !== "relevance" ? state.searchSort : "",
       shown: state.searchShown,
     });
     renderSearchResults();
   });
-  document.querySelectorAll("[data-jump]").forEach((btn) =>
-    btn.addEventListener("click", (event) => {
+  document.querySelectorAll(".type-tab").forEach((tab) => {
+    tab.addEventListener("click", (event) => {
       event.preventDefault();
-      const targetId = btn.dataset.jump;
-      if (state.player) closePlayer({ skipHistory: true });
-      if ($("modal") && !$("modal").classList.contains("hidden")) closeModal({ skipHistory: true });
-      if (document.body.classList.contains("searching")) {
-        if ($("search-input")) $("search-input").value = "";
-        if ($("filter-genre")) $("filter-genre").value = "";
-        if ($("filter-year")) $("filter-year").value = "";
-        runSearch("", "", "", { skipHistory: true });
+      setTypeFilter(tab.dataset.type || "all");
+    });
+  });
+  $("favorites-search")?.addEventListener("input", (event) => {
+    state.favQuery = event.target.value || "";
+    renderFavorites();
+  });
+  $("favorites-sort")?.addEventListener("change", (event) => {
+    state.favSort = event.target.value || "added";
+    renderFavorites();
+  });
+  $("continue-clear-all")?.addEventListener("click", () => {
+    clearAllWatch();
+  });
+  $("hero-prev")?.addEventListener("click", () => {
+    state.heroPaused = true;
+    goHeroSlide(state.heroIndex - 1);
+  });
+  $("hero-next")?.addEventListener("click", () => {
+    state.heroPaused = true;
+    goHeroSlide(state.heroIndex + 1);
+  });
+  const heroSec = $("hero-section");
+  if (heroSec) {
+    let startX = 0;
+    heroSec.addEventListener("mouseenter", () => { state.heroPaused = true; });
+    heroSec.addEventListener("mouseleave", () => { state.heroPaused = false; });
+    heroSec.addEventListener("touchstart", (event) => {
+      state.heroPaused = true;
+      if (event.touches && event.touches[0]) startX = event.touches[0].clientX;
+    }, { passive: true });
+    heroSec.addEventListener("touchend", (event) => {
+      if (!event.changedTouches || !event.changedTouches[0]) return;
+      const dx = event.changedTouches[0].clientX - startX;
+      if (Math.abs(dx) > 45) {
+        goHeroSlide(dx > 0 ? state.heroIndex + 1 : state.heroIndex - 1);
       }
-      const el = $(targetId);
-      if (!el || el.classList.contains("hidden")) {
-        if (targetId === "favorites-section") toast("المفضلة فارغة حالياً");
-        else if (targetId === "continue-section") toast("لا توجد حلقات في متابعة المشاهدة بعد");
-        return;
-      }
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-    })
-  );
+    }, { passive: true });
+  }
   const INFO_PAGES = {
     about: {
       title: "عن الموقع",
@@ -2017,38 +2488,19 @@ function wire() {
   $("info-modal")?.addEventListener("click", (event) => {
     if (event.target === $("info-modal")) $("info-modal").classList.add("hidden");
   });
-  const setBottomActive = (key) => {
-    document.querySelectorAll("[data-bnav]").forEach((el) => {
-      el.classList.toggle("active", el.dataset.bnav === key);
-    });
-  };
   document.querySelectorAll("[data-bnav]").forEach((btn) =>
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", (event) => {
+      event.preventDefault();
       const action = btn.dataset.bnav;
-      setBottomActive(action);
+      if (state.player) closePlayer({ skipHistory: true });
+      if ($("modal") && !$("modal").classList.contains("hidden")) closeModal({ skipHistory: true });
       if (action === "home") {
         goHome();
-      } else if (action === "search") {
-        if (state.player) closePlayer({ skipHistory: true });
-        if ($("modal") && !$("modal").classList.contains("hidden")) closeModal({ skipHistory: true });
-        window.scrollTo({ top: 0, behavior: "smooth" });
-        setTimeout(() => $("search-input")?.focus(), 200);
       } else if (action === "favorites" || action === "continue") {
-        const targetId = action === "favorites" ? "favorites-section" : "continue-section";
-        if (state.player) closePlayer({ skipHistory: true });
-        if ($("modal") && !$("modal").classList.contains("hidden")) closeModal({ skipHistory: true });
-        if (document.body.classList.contains("searching")) {
-          if ($("search-input")) $("search-input").value = "";
-          if ($("filter-genre")) $("filter-genre").value = "";
-          if ($("filter-year")) $("filter-year").value = "";
-          runSearch("", "", "", { skipHistory: true });
-        }
-        const el = $(targetId);
-        if (!el || el.classList.contains("hidden")) {
-          toast(action === "favorites" ? "المفضلة فارغة حالياً" : "لا توجد حلقات في متابعة المشاهدة بعد");
-          return;
-        }
-        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        setSearchingMode(false);
+        $("search-section")?.classList.add("hidden");
+        setView(action);
+        window.scrollTo({ top: 0, behavior: "smooth" });
       }
     })
   );

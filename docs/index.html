@@ -28,12 +28,6 @@
         <p class="sub">مكتبة الأنمي</p>
       </div>
     </div>
-    <nav class="topnav" aria-label="الأقسام الرئيسية">
-      <a class="nav-link" href="./#episodes-section" data-jump="episodes-section">الحلقات الجديدة</a>
-      <a class="nav-link" href="./#anime-section" data-jump="anime-section">الأنميات الجديدة</a>
-      <a class="nav-link" href="./#favorites-section" data-jump="favorites-section">المفضلة</a>
-      <a class="nav-link" href="./#continue-section" data-jump="continue-section">متابعة المشاهدة</a>
-    </nav>
     <form id="search-form" class="search" autocomplete="off">
       <div class="search-bar">
         <input id="search-input" type="search" placeholder="ابحث عن أنمي…" aria-label="بحث">
@@ -57,6 +51,11 @@
         <h2>نتائج البحث</h2>
         <button class="link-btn" data-close="search-section">مسح الكل</button>
       </div>
+      <div id="search-type-tabs" class="type-tabs" role="tablist" aria-label="تصفية نتائج البحث حسب النوع">
+        <a class="type-tab active" role="tab" aria-selected="true" data-type="all" href="./">الكل <span class="tab-count" data-count-for="all"></span></a>
+        <a class="type-tab" role="tab" aria-selected="false" data-type="series" href="./?type=series">مسلسلات <span class="tab-count" data-count-for="series"></span></a>
+        <a class="type-tab" role="tab" aria-selected="false" data-type="movie" href="./?type=movie">أفلام <span class="tab-count" data-count-for="movie"></span></a>
+      </div>
       <div class="search-toolbar">
         <div id="search-chips" class="filter-chips"></div>
         <div class="search-meta-controls">
@@ -76,59 +75,23 @@
       </div>
     </section>
 
-    <section id="hero-section" class="hero home-section hidden" aria-label="عرض مميز">
-      <div id="hero-bg" class="hero-bg" aria-hidden="true"></div>
-      <div class="hero-inner">
-        <div class="hero-copy">
-          <span class="hero-kicker">اختيار مميز</span>
-          <h2 id="hero-title" dir="auto">…</h2>
-          <div id="hero-badges" class="modal-badges"></div>
-          <p id="hero-genres" class="hero-genres"></p>
-          <div class="hero-actions">
-            <button id="hero-watch" type="button" class="primary">مشاهدة / تفاصيل</button>
-            <button id="hero-trailer" type="button" class="ghost">▶ تريلر</button>
-          </div>
-        </div>
-        <div id="hero-art" class="hero-art" aria-hidden="true"></div>
-      </div>
+    <section id="hero-section" class="hero home-section hidden" aria-label="اختيار مميز">
+      <div id="hero-track" class="hero-track"></div>
+      <button id="hero-prev" type="button" class="hero-nav hero-prev" aria-label="السابق">‹</button>
+      <button id="hero-next" type="button" class="hero-nav hero-next" aria-label="التالي">›</button>
+      <div id="hero-dots" class="hero-dots" role="tablist" aria-label="شرائح الاختيار المميز"></div>
     </section>
 
-    <section id="continue-section" class="section home-section hidden">
-      <div class="section-head">
-        <h2>متابعة المشاهدة</h2>
-        <span id="continue-count" class="muted"></span>
-      </div>
-      <div id="continue-grid" class="continue-grid"></div>
-    </section>
-
-    <section id="recommend-section" class="section home-section hidden">
-      <div class="section-head">
-        <h2>مقترح لك</h2>
-        <span class="muted">حسب مشاهداتك</span>
-      </div>
-      <div id="recommend-grid" class="grid row-scroll"></div>
-    </section>
-
-    <section id="favorites-section" class="section home-section hidden">
-      <div class="section-head">
-        <h2>المفضلة</h2>
-        <span id="favorites-count" class="muted"></span>
-      </div>
-      <div id="favorites-grid" class="grid row-scroll"></div>
-    </section>
-
-    <section id="top-rated-section" class="section home-section hidden">
-      <div class="section-head">
-        <h2>الأعلى تقييماً</h2>
-        <span class="muted">من الأنميات المتاحة</span>
-      </div>
-      <div id="top-rated-grid" class="grid row-scroll"></div>
-    </section>
+    <div id="home-type-tabs" class="type-tabs home-section" role="tablist" aria-label="تصفية الرئيسية حسب النوع">
+      <a class="type-tab active" role="tab" aria-selected="true" data-type="all" href="./">الكل <span class="tab-count" data-home-count="all"></span></a>
+      <a class="type-tab" role="tab" aria-selected="false" data-type="series" href="./?type=series">مسلسلات <span class="tab-count" data-home-count="series"></span></a>
+      <a class="type-tab" role="tab" aria-selected="false" data-type="movie" href="./?type=movie">أفلام <span class="tab-count" data-home-count="movie"></span></a>
+    </div>
 
     <section id="episodes-section" class="section home-section">
       <div class="section-head">
         <h2>الحلقات الجديدة</h2>
-        <span class="muted">الأحدث من الموقع</span>
+        <span id="episodes-count" class="muted">الأحدث من الموقع</span>
       </div>
       <div id="episodes-list" class="episodes"></div>
     </section>
@@ -136,9 +99,45 @@
     <section id="anime-section" class="section home-section">
       <div class="section-head">
         <h2>الأنميات الجديدة</h2>
-        <span class="muted">أضيفت حديثًا</span>
+        <span id="anime-count" class="muted">أضيفت حديثًا</span>
       </div>
       <div id="anime-grid" class="grid"></div>
+    </section>
+
+    <section id="favorites-page" class="section page-section hidden" aria-label="المفضلة">
+      <div class="section-head">
+        <h2>المفضلة</h2>
+        <span id="favorites-count" class="muted"></span>
+      </div>
+      <div id="favorites-toolbar" class="page-toolbar">
+        <input id="favorites-search" type="search" class="page-search" placeholder="ابحث داخل المفضلة…" aria-label="بحث في المفضلة">
+        <select id="favorites-sort" class="sort-select" aria-label="ترتيب المفضلة">
+          <option value="added">الأحدث إضافة</option>
+          <option value="score">الأعلى تقييماً</option>
+          <option value="newest">الأحدث إصداراً</option>
+          <option value="title">الأبجدي (A-Z)</option>
+        </select>
+      </div>
+      <div id="favorites-grid" class="grid"></div>
+      <div id="favorites-empty" class="state-box empty-state hidden">
+        <p>قائمة المفضلة فارغة حالياً.</p>
+        <a class="primary-link" href="./" data-bnav="home">تصفح الأنمي</a>
+      </div>
+    </section>
+
+    <section id="continue-page" class="section page-section hidden" aria-label="متابعة المشاهدة">
+      <div class="section-head">
+        <h2>متابعة المشاهدة</h2>
+        <div class="section-head-actions">
+          <span id="continue-count" class="muted"></span>
+          <button id="continue-clear-all" type="button" class="ghost small danger-btn">مسح السجل بالكامل</button>
+        </div>
+      </div>
+      <div id="continue-grid" class="continue-grid"></div>
+      <div id="continue-empty" class="state-box empty-state hidden">
+        <p>لا توجد حلقات في سجل المشاهدة حالياً.</p>
+        <a class="primary-link" href="./" data-bnav="home">تصفح الأنمي</a>
+      </div>
     </section>
   </main>
 
@@ -255,23 +254,19 @@
     </div>
   </div>
 
-  <nav class="bottom-nav" aria-label="تنقل الجوال">
-    <button type="button" class="bottom-nav-btn active" data-bnav="home">
+  <nav class="bottom-nav" aria-label="التنقل الرئيسي">
+    <a class="bottom-nav-btn active" href="./" data-bnav="home" aria-current="page">
       <span class="bnav-ico" aria-hidden="true">⌂</span>
       <span>الرئيسية</span>
-    </button>
-    <button type="button" class="bottom-nav-btn" data-bnav="search">
-      <span class="bnav-ico" aria-hidden="true">⌕</span>
-      <span>البحث</span>
-    </button>
-    <button type="button" class="bottom-nav-btn" data-bnav="favorites">
+    </a>
+    <a class="bottom-nav-btn" href="./?view=favorites" data-bnav="favorites">
       <span class="bnav-ico" aria-hidden="true">★</span>
       <span>المفضلة</span>
-    </button>
-    <button type="button" class="bottom-nav-btn" data-bnav="continue">
+    </a>
+    <a class="bottom-nav-btn" href="./?view=continue" data-bnav="continue">
       <span class="bnav-ico" aria-hidden="true">▶</span>
-      <span>المتابعة</span>
-    </button>
+      <span>متابعة المشاهدة</span>
+    </a>
   </nav>
 
   <button id="jump-top" type="button" class="jump-top hidden" aria-label="العودة للأعلى" title="العودة للأعلى">↑</button>
@@ -300,11 +295,13 @@
       </div>
       <div class="player-stage">
         <video id="player-video" playsinline webkit-playsinline controls preload="metadata"></video>
+        <button id="player-fs-float" type="button" class="player-fs-float" aria-label="ملء الشاشة" title="ملء الشاشة">⛶</button>
         <div id="player-overlay" class="player-overlay hidden">
           <div id="player-spinner" class="spinner" aria-hidden="true"></div>
           <p id="player-overlay-msg" class="player-overlay-msg">جارٍ تحميل الفيديو…</p>
           <div class="player-overlay-actions">
             <button id="player-retry" type="button" class="primary small hidden">إعادة المحاولة</button>
+            <button id="player-alt-source" type="button" class="ghost small hidden">سيرفر بديل</button>
             <button id="player-fallback-q" type="button" class="ghost small hidden">تجربة جودة أقل</button>
           </div>
         </div>

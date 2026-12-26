@@ -147,7 +147,8 @@ const TYPE_AR = {
 
 const GENRE_AR_NORM = {
   "action": "أكشن", "اكشن": "أكشن",
-  "adventure": "مغامرات", "comedy": "كوميدي", "drama": "دراما", "fantasy": "خيال",
+  "adventure": "مغامرات", "مغامرة": "مغامرات", "مغامرات": "مغامرات",
+  "comedy": "كوميدي", "drama": "دراما", "fantasy": "خيال",
   "sci-fi": "خيال علمي", "scifi": "خيال علمي",
   "romance": "رومانسي",
   "ecchi": "إيتشي", "ايتشي": "إيتشي",
@@ -1862,6 +1863,7 @@ async function resolveEpisodeStream(url) {
   const animeId = (url.searchParams.get("animeId") || "").trim();
   const episode = asciiDigits(url.searchParams.get("episode") || "").trim();
   const quality = normaliseQuality(url.searchParams.get("quality") || "fhd");
+  const forceAlt = url.searchParams.get("alt") === "1";
   let title = (url.searchParams.get("title") || "").trim();
   if (!animeId || !episode) {
     const err = new Error("animeId and episode are required");
@@ -1870,11 +1872,13 @@ async function resolveEpisodeStream(url) {
   }
   if (isAwId(animeId)) {
     let awErr = null;
-    try {
-      const { info, attempts } = await resolveAwEpisode(animeId, episode, quality);
-      return { info, attempts, title };
-    } catch (exc) {
-      awErr = exc;
+    if (!forceAlt) {
+      try {
+        const { info, attempts } = await resolveAwEpisode(animeId, episode, quality);
+        return { info, attempts, title };
+      } catch (exc) {
+        awErr = exc;
+      }
     }
     const queryTitle = (title || stripAwPrefix(animeId)).trim();
     if (queryTitle) {
@@ -1904,21 +1908,23 @@ async function resolveEpisodeStream(url) {
         /* keep original awErr */
       }
     }
-    const err = awErr instanceof Error ? awErr : new Error(errorText(awErr));
+    const err = awErr instanceof Error ? awErr : new Error(forceAlt ? "لا يوجد سيرفر بديل متاح في Animeify" : errorText(awErr));
     if (!err.status) err.status = 502;
     throw err;
   }
   let lastErr = null;
-  try {
-    const rows = await animeify.episodes(animeId);
-    const row = (rows || []).find((r) => episodeMatches(r.Episode, episode));
-    if (row) {
-      const { info, attempts } = await resolveAnimeifyRow(row, quality);
-      return { info, attempts, title };
+  if (!forceAlt) {
+    try {
+      const rows = await animeify.episodes(animeId);
+      const row = (rows || []).find((r) => episodeMatches(r.Episode, episode));
+      if (row) {
+        const { info, attempts } = await resolveAnimeifyRow(row, quality);
+        return { info, attempts, title };
+      }
+      lastErr = new Error(`episode ${episode} not found`);
+    } catch (exc) {
+      lastErr = exc;
     }
-    lastErr = new Error(`episode ${episode} not found`);
-  } catch (exc) {
-    lastErr = exc;
   }
   if (!title) {
     try {
